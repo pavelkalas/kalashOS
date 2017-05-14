@@ -1,0 +1,164 @@
+/* PS/2 klavesnice: rozlozeni US a CZ (QWERTZ), AltGr, mrtve klavesy */
+#include "kernel.h"
+
+volatile bool kbd_break;
+bool kbd_cz = true, kbd_caps;
+volatile u32 kbd_count;
+static bool shift_l, shift_r, ctrl, alt, altgr, ext, numlock = true;
+static volatile bool want_reboot;
+static u8 dead;
+
+#define QSIZE 512
+static volatile u16 queue[QSIZE];
+static volatile u32 qhead, qtail;
+
+/* poradi klaves: 0x02-0x0D | 0x10-0x1B | 0x1E-0x29 | 0x2B | 0x2C-0x35 | 0x56 ; mezera = nic */
+static const char us_norm[]  = "1234567890-=" "qwertyuiop[]" "asdfghjkl;'`"  "\\" "zxcvbnm,./" "\\";
+static const char us_shift[] = "!@#$%^&*()_+" "QWERTYUIOP{}" "ASDFGHJKL:\"~" "|"  "ZXCVBNM<>?" "|";
+static const char cz_norm[]  = "+ěščřžýáíé=´" "qwertzuiopú)" "asdfghjklů§;"  "¨"  "yxcvbnm,.-" "\\";
+static const char cz_shift[] = "1234567890%ˇ" "QWERTZUIOP/(" "ASDFGHJKL\"!°" "'"  "YXCVBNM?:_" "|";
+static const char cz_altgr[] = "~ ^   `     " "\\|        ÷×" "   []    $ß " " "  " #&@{} <>*" " ";
+_Static_assert(sizeof us_norm == 49 && sizeof us_shift == 49 && sizeof cz_norm == 49 &&
+               sizeof cz_shift == 49 && sizeof cz_altgr == 49, "tabulky klaves");
+
+static int key_index(u8 sc)
+{
+    if (sc >= 0x02 && sc <= 0x0D) return sc - 0x02;
+    if (sc >= 0x10 && sc <= 0x1B) return sc - 0x10 + 12;
+    if (sc >= 0x1E && sc <= 0x29) return sc - 0x1E + 24;
+    if (sc == 0x2B) return 36;
+    if (sc >= 0x2C && sc <= 0x35) return sc - 0x2C + 37;
+    if (sc == 0x56) return 47;
+    return -1;
+}
+
+static void push(u16 k)
+{
+    u32 n = (qhead + 1) % QSIZE;
+    if (n != qtail) { queue[qhead] = k; qhead = n; }
+}
+
+static u8 compose(u8 acc, u8 c)
+{
+    static const struct { char acc; const char *from, *to; } t[] = {
+        { '´', "aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ" },
+        { 'ˇ', "cdenrstzCDENRSTZ", "čďěňřšťžČĎĚŇŘŠŤŽ" },
+        { '°', "uU", "ůŮ" },
+        { '¨', "aouAOU", "äöüÄÖÜ" },
+    };
+    for (int i = 0; i < 4; i++)
+        if ((u8)t[i].acc == acc)
+            for (int j = 0; t[i].from[j]; j++)
+                if ((u8)t[i].from[j] == c) return t[i].to[j];
+    return 0;
+}
+
+static void push_char(u8 c, bool can_be_dead)
+{
+    if (dead) {
+        u8 d = dead, r = compose(d, c);
+        dead = 0;
+        if (r) { push(r); return; }
+        push(d);
+        if (c == ' ' || c == d) return;
+    } else if (can_be_dead && (c == (u8)'´' || c == (u8)'ˇ' || c == (u8)'°' || c == (u8)'¨')) {
+        dead = c;
+        return;
+    }
+    push(c);
+}
+
+static void push_special(u16 k)
+{
+    if (shift_l || shift_r) k |= K_SHIFT;
+    if (ctrl) k |= K_CTRL;
+    push(k);
+}
+
+void kbd_irq(void)
+{
+    u8 sc = inb(0x60);
+    if (sc == 0xE0) { ext = true; return; }
+    if (sc == 0xE1) return;
+    bool e = ext, down = !(sc & 0x80);
+    ext = false;
+    sc &= 0x7F;
+
+    switch (sc) {
+    case 0x2A: if (!e) shift_l = down; return;      /* E0 2A je falesny shift */
+    case 0x36: if (!e) shift_r = down; return;
+    case 0x1D: ctrl = down; return;
+    case 0x38: if (e) altgr = down; else alt = down; return;
+    }
+    if (!down) return;
+    kbd_count++;
+    if (sc == 0x3A) { kbd_caps = !kbd_caps; return; }
+    if (sc == 0x45) { numlock = !numlock; return; }
+
+    if (sc >= 0x47 && sc <= 0x53) {
+        static const char pad[] = "789-456+1230.";
+        static const u16 nav[] = { KEY_HOME, KEY_UP, KEY_PGUP, 0, KEY_LEFT, 0, KEY_RIGHT, 0,
+                                   KEY_END, KEY_DOWN, KEY_PGDN, KEY_INS, KEY_DEL };
+        if (sc == 0x53 && ctrl && (alt || altgr)) { want_reboot = true; return; }
+        if (!e && (numlock || sc == 0x4A || sc == 0x4E)) push_char(pad[sc - 0x47], false);
+        else if (nav[sc - 0x47]) push_special(nav[sc - 0x47]);
+        return;
+    }
+    if (sc >= 0x3B && sc <= 0x44) { push_special(KEY_F1 + sc - 0x3B); return; }
+    if (sc == 0x57) { push_special(KEY_F11); return; }
+    if (sc == 0x58) { kbd_cz = !kbd_cz; dead = 0; return; }     /* F12 prepina CZ/US vsude */
+
+    switch (sc) {
+    case 0x01: dead = 0; push(KEY_ESC); return;
+    case 0x0E: dead = 0; push(KEY_BS); return;
+    case 0x0F: push(KEY_TAB); return;
+    case 0x1C: push(KEY_ENTER); return;
+    case 0x39: push_char(' ', false); return;
+    case 0x37: push_char('*', false); return;
+    }
+    if (e && sc == 0x35) { push_char('/', false); return; }
+
+    int i = key_index(sc);
+    if (i < 0) return;
+    bool sh = shift_l || shift_r;
+    u8 base = (kbd_cz ? cz_norm : us_norm)[i], c;
+    if (kbd_cz && (altgr || (ctrl && alt))) {
+        c = cz_altgr[i];
+        if (c != ' ') push_char(c, false);
+        return;
+    }
+    if (ctrl) {
+        if (base >= 'a' && base <= 'z') {
+            if (base == 'c') kbd_break = true;
+            push(CTRL(base));
+        }
+        return;
+    }
+    if (alt) return;
+    c = sh ? (kbd_cz ? cz_shift : us_shift)[i] : base;
+    if (kbd_caps) {
+        if (!sh) c = toup(c);
+        else if (toup(base) == c) c = base;         /* Caps + Shift = male */
+    }
+    push_char(c, kbd_cz);
+}
+
+void kbd_init(void)
+{
+    while (inb(0x64) & 1) inb(0x60);
+}
+
+bool kbd_hit(void) { return qhead != qtail; }
+void kbd_flush(void) { qtail = qhead; }
+
+int getkey(void)
+{
+    while (!kbd_hit()) {
+        if (want_reboot) reboot();                  /* az tady, ne uprostred zapisu na disk */
+        ui_idle();
+        cpu_idle();
+    }
+    int k = queue[qtail];
+    qtail = (qtail + 1) % QSIZE;
+    return k;
+}

@@ -1,0 +1,210 @@
+/* KalashOS - spolecne deklarace.
+ * Zdrojaky jsou v UTF-8, ale gcc (-fexec-charset=CP852) prevadi retezce do
+ * kodove stranky 852, takze kazdy cesky znak je za behu presne jeden bajt. */
+#pragma once
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef uint8_t  u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+
+#define OS_NAME "KalashOS"
+#define OS_VER  "2.0"
+#define OS_EDITION "Enterprise Edition"
+#define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
+
+static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
+static inline void outw(u16 p, u16 v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
+static inline u8   inb(u16 p)  { u8 v;  __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(p)); return v; }
+static inline u16  inw(u16 p)  { u16 v; __asm__ volatile("inw %1,%0" : "=a"(v) : "Nd"(p)); return v; }
+
+/* ---- lib.c ---- */
+void *memcpy(void *d, const void *s, size_t n);
+void *memmove(void *d, const void *s, size_t n);
+void *memset(void *d, int c, size_t n);
+int   memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+int   strcmp(const char *a, const char *b);
+int   strncmp(const char *a, const char *b, size_t n);
+int   stricmp(const char *a, const char *b);
+char *strchr(const char *s, int c);
+void  strlcpy(char *d, const char *s, size_t size);
+void  strupr(char *s);
+u8    toup(u8 c);                       /* umi i ceska pismena v CP852 */
+u8    tolow(u8 c);
+bool  isdig(u8 c);
+int   parse_int(const char **s);        /* -1 = neni cislo */
+int   vsnprintf(char *out, size_t size, const char *fmt, va_list ap);
+int   snprintf(char *out, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+char *fmt_num(u32 n, char *out);        /* 1234567 -> "1 234 567" */
+
+/* ---- cpu.c ---- */
+typedef struct { u32 edi, esi, ebp, esp, ebx, edx, ecx, eax, num, err, eip, cs, eflags; } Regs;
+typedef struct { int year, mon, day, hour, min, sec; } DateTime;
+extern volatile u32 ticks;              /* 100 Hz */
+void cpu_init(void);
+void rtc_read(DateTime *t);
+void rtc_write(const DateTime *t);
+u32  mem_total_kb(void);
+u32  mem_used_kb(void);
+void cpu_idle(void);                    /* hlt, pocita se jako necinnost */
+int  cpu_load(int ago);                 /* zatizeni v % pred 'ago' sekundami (max 119) */
+void reboot(void) __attribute__((noreturn));
+void poweroff(void) __attribute__((noreturn));
+
+/* ---- video.c ---- */
+#define MAX_W 160
+#define MAX_H 60
+extern int scr_w, scr_h;                /* 150x56 (1200x900) nebo 80x25 (textovy rezim VGA) */
+#define SCR_W scr_w
+#define SCR_H scr_h
+#define FOOT  (scr_h - 1)               /* radek paticky */
+#define TERM_TOP 1                      /* radek 0 = hlavicka, posledni = paticka */
+#define TERM_BOT (scr_h - 2)
+#define TERM_ROWS (TERM_BOT - TERM_TOP + 1)
+enum { BL_NONE, BL_HIDE, BL_SWAP };     /* styly blikani znaku */
+
+typedef struct { u16 cell[MAX_W * MAX_H]; u8 blink[MAX_W * MAX_H]; int cx, cy; bool cur; } Screen;
+
+void v_init(void);
+void v_put(int x, int y, u8 ch, u8 attr, u8 blink);
+int  v_text(int x, int y, const char *s, u8 attr, u8 blink);   /* vraci x za textem */
+void v_fill(int x, int y, int w, int h, u8 ch, u8 attr);
+void v_attr(int x, int y, int w, u8 attr);
+void v_cursor(int x, int y);
+void v_cursor_show(bool on);
+void v_cursor_block(bool block);
+void v_save(Screen *s);
+void v_restore(const Screen *s);
+void v_blink_tick(void);
+
+extern int  term_x, term_y;
+extern u8   term_base;                  /* zakladni barva terminalu */
+void term_clear(void);
+void term_color(u8 attr);
+void term_putc(u8 c);
+void term_puts(const char *s);
+void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void kerr(const char *fmt, ...) __attribute__((format(printf, 1, 2)));  /* vzdy na obrazovku */
+void term_paging(bool on);
+int  term_history(void);                /* prohlizeni historie, vraci ukoncovaci klavesu */
+void term_capture(char *buf, u32 len, u32 max);
+int  term_capture_end(void);            /* delka, -1 = preteklo */
+
+/* ---- kbd.c ---- */
+enum {
+    KEY_UP = 0x100, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN,
+    KEY_INS, KEY_DEL,
+    KEY_F1 = 0x120, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10,
+    KEY_F11, KEY_F12,
+    K_SHIFT = 0x1000, K_CTRL = 0x2000,  /* modifikatory u specialnich klaves */
+    KEY_ESC = 27, KEY_ENTER = 13, KEY_TAB = 9, KEY_BS = 8
+};
+#define CTRL(c) ((c) & 0x1F)
+extern volatile bool kbd_break;         /* stisknuto Ctrl+C */
+extern bool kbd_cz, kbd_caps;
+extern volatile u32 kbd_count;
+void kbd_init(void);
+void kbd_irq(void);
+int  getkey(void);
+bool kbd_hit(void);
+void kbd_flush(void);
+
+/* ---- ata.c ---- */
+extern char ata_model[41];
+extern u32  ata_sectors, ata_rd, ata_wr;   /* velikost, prectene a zapsane sektory */
+bool ata_init(void);
+int  ata_read(u32 lba, u32 count, void *buf);    /* 0 = OK */
+int  ata_write(u32 lba, u32 count, const void *buf);
+
+/* ---- fat.c ---- */
+enum { A_RO = 1, A_HID = 2, A_SYS = 4, A_VOL = 8, A_DIR = 16, A_ARC = 32 };
+enum { E_OK, E_NOTFOUND = -20, E_NOPATH, E_EXISTS, E_BADNAME, E_FULL, E_IO, E_ISDIR, E_NOTDIR,
+       E_NOTEMPTY, E_RDONLY, E_DIRFULL, E_TOOBIG, E_INUSE, E_SAME, E_INSIDE };
+typedef struct { char name[13]; u8 attr; u16 clus, time, date; u32 size, lba; u16 off; } Ent;
+typedef struct { u16 clus, cur; u32 sec, lba; int off; bool end; u8 buf[512]; } Dir;
+
+extern char fs_cwd[PATHMAX];
+extern char fs_label[12];
+int  fs_init(void);
+const char *fs_error(int e);
+int  fs_abspath(const char *in, char *out);      /* normalizuje a overi cestu */
+void path_join(char *out, const char *dir, const char *name);
+int  fs_stat(const char *path, Ent *e);
+int  fs_opendir(const char *path, Dir *d);
+bool fs_next(Dir *d, Ent *e);
+bool is_dots(const Ent *e);
+bool wild_match(const char *pat, const char *name);
+int  fs_list(const char *dir, const char *pat, Ent *out, int max);  /* serazeno; pocet/chyba */
+int  fs_read(const Ent *e, u32 off, void *buf, u32 len);
+int  fs_write(const char *path, const void *buf, u32 len);
+int  fs_append(const char *path, const void *buf, u32 len);
+int  fs_delete(const char *path);
+int  fs_mkdir(const char *path);
+int  fs_rmdir(const char *path);
+int  fs_deltree(const char *path);
+int  fs_rename(const char *src, const char *dst);
+int  fs_copy(const char *src, const char *dst);
+int  fs_copytree(const char *src, const char *dst);
+int  fs_setattr(const char *path, u8 set, u8 clr);
+u32  fs_free(void);
+u32  fs_total(void);
+
+/* ---- ui.c ---- */
+typedef struct { char *b; int max, len, pos, scr; bool mask; } LineEd;
+void le_init(LineEd *l, char *buf, int max);
+void le_set(LineEd *l, const char *s);
+bool le_key(LineEd *l, int k);
+void le_draw(LineEd *l, int x, int y, int w, u8 attr);
+
+void ui_title(const char *title, const char *flag);   /* hlavicka; flag blika */
+void ui_footer(const char *keys, const char *status, u8 status_attr);  /* "F1 Pomoc|F2 ..." */
+void ui_status(const char *status, u8 attr);
+void ui_idle(void);
+bool ui_sleep(u32 t);                                 /* true = preruseno klavesou */
+void ui_push(void);
+void ui_pop(void);
+void ui_frame(int x, int y, int w, int h, u8 attr, const char *title, u8 title_attr, bool dbl);
+void ui_window(int x, int y, int w, int h, u8 attr, const char *title, bool warn);
+int  ui_ask(const char *title, const char *msg, const char *buttons, bool warn);  /* -1 = Esc */
+void ui_msg(const char *title, const char *msg, bool warn);
+bool ui_input(const char *title, const char *label, char *buf, int max);
+bool ui_password(const char *title, const char *label, char *buf, int max);
+/* text, ktery se do sirky w nevejde, sam roluje; kazde misto ma svuj slot */
+enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_INFO, SC_LINES, SC_MAX = SC_LINES + MAX_H };
+void ui_scroll(int slot, int x, int y, int w, const char *text, u8 attr);
+void ui_scroll_clear(void);              /* zrusi vse krome titulku */
+
+/* ---- log.c ---- */
+int  sys_write(const char *path, const void *buf, u32 len);
+void log_event(const char *level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+const char *log_tail(int lines);         /* poslednich N radku */
+u8   log_color(const char *line);
+int  log_clear(void);
+
+/* ---- auth.c ---- */
+extern char auth_user[13];
+bool auth_enabled(void);
+void auth_login(bool lock);
+void auth_list(void);
+void auth_add(const char *name);
+void auth_del(const char *name);
+void auth_passwd(const char *name);
+
+/* ---- programy ---- */
+void shell_run(void) __attribute__((noreturn));
+void shell_exec(char *line);             /* provede radek jako z terminalu */
+int  shell_output(char *line, char *buf, int max);      /* totez, vystup do buf; -1 = nelze */
+void shell_run_file(const char *path);   /* spusti .KS/.BAT na cele obrazovce a pocka na klavesu */
+int  readline(char *buf, int max, bool shell);
+bool is_runnable(const char *name);
+int  script_run(const char *path, int argc, char **argv);  /* 0 = OK, >0 = radek chyby, <0 = chyba souboru */
+bool script_keyword(const char *s, int len);
+extern int script_error_line;            /* posledni chyba, 0 = zadna */
+void edit_run(const char *path, bool readonly);
+void kc_run(void);
+void sysmon_run(void);
+void about_run(void);

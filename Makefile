@@ -1,0 +1,52 @@
+# KalashOS - build (Linux/WSL): nasm gcc binutils dosfstools mtools qemu-system-x86
+IMG      := kalashos.img
+B        := build
+CFLAGS   := -m32 -march=i486 -std=gnu11 -Os -ffreestanding -funsigned-char \
+            -finput-charset=UTF-8 -fexec-charset=CP852 -fno-pic -fno-stack-protector \
+            -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
+            -fcf-protection=none -Wall -Wextra -Wno-format-security
+OBJS     := $(B)/entry.o $(patsubst kernel/%.c,$(B)/%.o,$(wildcard kernel/*.c))
+
+.PHONY: all run test clean newdisk samples
+
+all: $(IMG)
+
+$(B):
+	mkdir -p $@
+
+$(B)/boot.bin: boot/boot.asm | $(B)
+	nasm -f bin $< -o $@
+
+$(B)/entry.o: kernel/entry.asm | $(B)
+	nasm -f elf32 $< -o $@
+
+$(B)/%.o: kernel/%.c kernel/kernel.h Makefile | $(B)
+	gcc $(CFLAGS) -c $< -o $@
+
+$(B)/kernel.elf: $(OBJS) kernel/kernel.ld
+	ld -m elf_i386 -T kernel/kernel.ld -o $@ $(OBJS) $$(gcc -m32 -print-libgcc-file-name)
+
+$(B)/kernel.bin: $(B)/kernel.elf
+	objcopy -O binary $< $@
+
+# Existujici obraz se jen aktualizuje (boot + kernel), soubory na disku C: zustanou
+$(IMG): $(B)/boot.bin $(B)/kernel.bin tools/mkimg.sh
+	sh tools/mkimg.sh $(B)/boot.bin $(B)/kernel.bin $@
+
+run: $(IMG)
+	sh tools/run.sh $(IMG)
+
+test: $(IMG)
+	python3 tools/test.py $(B)/boot.bin $(B)/kernel.bin
+
+# Doplni ukazkove skripty na existujici disk (nic neprepise; KalashOS nesmi bezet)
+samples: $(IMG)
+	sh tools/addfiles.sh $(IMG)
+
+clean:
+	rm -rf $(B)
+
+# POZOR: smaze vsechny soubory ulozene v KalashOS
+newdisk:
+	rm -f $(IMG)
+	$(MAKE) $(IMG)

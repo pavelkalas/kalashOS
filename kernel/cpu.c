@@ -1,0 +1,156 @@
+/* Preruseni, casovac, RTC hodiny, restart/vypnuti */
+#include "kernel.h"
+
+volatile u32 ticks;
+static volatile bool idling;
+static volatile u8 load_hist[120];
+static volatile u32 load_pos;
+extern u32 isr_table[48];
+
+static struct { u16 lo, sel; u8 zero, type; u16 hi; } __attribute__((packed)) idt[256];
+
+static void pic_init(void)
+{
+    outb(0x20, 0x11); outb(0xA0, 0x11);
+    outb(0x21, 0x20); outb(0xA1, 0x28);     /* IRQ0-15 -> INT 0x20-0x2F */
+    outb(0x21, 4);    outb(0xA1, 2);
+    outb(0x21, 1);    outb(0xA1, 1);
+    outb(0x21, 0xFC); outb(0xA1, 0xFF);     /* povolit jen casovac a klavesnici */
+}
+
+void cpu_init(void)
+{
+    for (int i = 0; i < 48; i++) {
+        idt[i].lo = isr_table[i];
+        idt[i].hi = isr_table[i] >> 16;
+        idt[i].sel = 0x08;
+        idt[i].type = 0x8E;
+    }
+    struct { u16 lim; u32 base; } __attribute__((packed)) idtr = { sizeof idt - 1, (u32)idt };
+    __asm__ volatile("lidt %0" :: "m"(idtr));
+    pic_init();
+    u16 div = 1193182 / 100;
+    outb(0x43, 0x36);
+    outb(0x40, div & 0xFF);
+    outb(0x40, div >> 8);
+}
+
+static void panic(const Regs *r)
+{
+    static const char *names[] = {
+        "Dělení nulou", "Debug", "NMI", "Breakpoint", "Přetečení", "Meze pole",
+        "Neplatná instrukce", "FPU není k dispozici", "Dvojitá chyba", "?", "Neplatný TSS",
+        "Chybí segment", "Chyba zásobníku", "Obecná chyba ochrany", "Výpadek stránky" };
+    char b[80];
+    v_fill(0, 0, SCR_W, SCR_H, ' ', 0x4F);
+    v_text(10, 5, " " OS_NAME " ", 0xF4, BL_NONE);
+    snprintf(b, sizeof b, "Došlo k závažné chybě %02X: %s", r->num, r->num < 15 ? names[r->num] : "?");
+    v_text(10, 8, b, 0x4F, BL_NONE);
+    snprintf(b, sizeof b, "EIP=%08X  ERR=%08X  EFLAGS=%08X", r->eip, r->err, r->eflags);
+    v_text(10, 10, b, 0x4F, BL_NONE);
+    snprintf(b, sizeof b, "EAX=%08X  EBX=%08X  ECX=%08X  EDX=%08X", r->eax, r->ebx, r->ecx, r->edx);
+    v_text(10, 11, b, 0x4F, BL_NONE);
+    snprintf(b, sizeof b, "ESI=%08X  EDI=%08X  EBP=%08X", r->esi, r->edi, r->ebp);
+    v_text(10, 12, b, 0x4F, BL_NONE);
+    v_text(10, 15, "SYSTÉM ZASTAVEN - restartujte počítač", 0x4E, BL_NONE);
+    v_cursor_show(false);
+    for (;;) __asm__ volatile("cli; hlt");
+}
+
+/* zatizeni: v kolika ze 100 tiku za sekundu procesor nespal */
+static void timer_tick(void)
+{
+    static u32 busy;
+    if (!idling) busy++;
+    if (++ticks % 100) return;
+    load_pos = (load_pos + 1) % 120;
+    load_hist[load_pos] = busy;
+    busy = 0;
+}
+
+void cpu_idle(void)
+{
+    idling = true;
+    __asm__ volatile("hlt");
+    idling = false;
+}
+
+int cpu_load(int ago) { return load_hist[(load_pos + 120 - ago) % 120]; }
+
+void isr_handler(Regs *r)
+{
+    if (r->num < 32) panic(r);
+    if (r->num == 0x20) timer_tick();
+    else if (r->num == 0x21) kbd_irq();
+    if (r->num >= 0x28) outb(0xA0, 0x20);
+    outb(0x20, 0x20);
+}
+
+/* ---- CMOS ---- */
+static u8 cmos_get(u8 reg) { outb(0x70, reg); return inb(0x71); }
+static void cmos_set(u8 reg, u8 v) { outb(0x70, reg); outb(0x71, v); }
+static u8 from_bcd(u8 v) { return (v & 15) + (v >> 4) * 10; }
+static u8 to_bcd(u8 v) { return v / 10 << 4 | v % 10; }
+
+void rtc_read(DateTime *t)
+{
+    static const u8 regs[6] = { 9, 8, 7, 4, 2, 0 };
+    u8 a[6], b[6];
+    do {                                    /* cist dokud neni stabilni */
+        while (cmos_get(0x0A) & 0x80) { }
+        for (int i = 0; i < 6; i++) a[i] = cmos_get(regs[i]);
+        while (cmos_get(0x0A) & 0x80) { }
+        for (int i = 0; i < 6; i++) b[i] = cmos_get(regs[i]);
+    } while (memcmp(a, b, 6));
+    u8 mode = cmos_get(0x0B);
+    bool pm = a[3] & 0x80;
+    a[3] &= 0x7F;
+    if (!(mode & 4)) for (int i = 0; i < 6; i++) a[i] = from_bcd(a[i]);
+    if (!(mode & 2)) a[3] = a[3] % 12 + (pm ? 12 : 0);
+    *t = (DateTime){ 2000 + a[0], a[1], a[2], a[3], a[4], a[5] };
+}
+
+void rtc_write(const DateTime *t)
+{
+    u8 mode = cmos_get(0x0B);
+    u8 v[6] = { t->year % 100, t->mon, t->day, t->hour, t->min, t->sec };
+    static const u8 regs[6] = { 9, 8, 7, 4, 2, 0 };
+    mode |= 2;                              /* 24h rezim */
+    cmos_set(0x0B, mode | 0x80);
+    for (int i = 0; i < 6; i++) cmos_set(regs[i], mode & 4 ? v[i] : to_bcd(v[i]));
+    cmos_set(0x0B, mode & 0x7F);
+}
+
+u32 mem_total_kb(void)
+{
+    u32 hi = cmos_get(0x34) | cmos_get(0x35) << 8;     /* 64KB bloky nad 16 MB */
+    if (hi) return 16384 + hi * 64;
+    return 1024 + (cmos_get(0x30) | cmos_get(0x31) << 8);
+}
+
+u32 mem_used_kb(void)
+{
+    extern u8 __image_end[], __bss_start[], __bss_end[];
+    return ((u32)__image_end - 0x10000 + (__bss_end - __bss_start)) / 1024;
+}
+
+void reboot(void)
+{
+    __asm__ volatile("cli");
+    for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) { }
+    outb(0x64, 0xFE);
+    struct { u16 lim; u32 base; } __attribute__((packed)) none = { 0, 0 };
+    __asm__ volatile("lidt %0; int3" :: "m"(none));
+    for (;;) __asm__ volatile("hlt");
+}
+
+void poweroff(void)
+{
+    outw(0x604, 0x2000);                    /* QEMU */
+    outw(0xB004, 0x2000);                   /* Bochs / stare QEMU */
+    outw(0x4004, 0x3400);                   /* VirtualBox */
+    v_cursor_show(false);
+    v_fill(0, 0, SCR_W, SCR_H, ' ', 0x00);
+    v_text(SCR_W / 2 - 18, SCR_H / 2, "Nyní můžete počítač bezpečně vypnout.", 0x0E, BL_HIDE);
+    for (;;) { v_blink_tick(); __asm__ volatile("hlt"); }
+}
