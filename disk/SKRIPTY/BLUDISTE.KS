@@ -13,7 +13,7 @@ RYCHLOST = 850                  # chůze za sekundu, 256 = jedno políčko
 OTACENI = 500                   # otáčení za sekundu, 1024 = celý kruh
 DUCH = 150                      # rychlost duchů, v každé úrovni o něco víc
 ZIVOTY = 3
-SNIMEK = 30                     # ms na snímek
+SNIMEK = 20                     # ms na snímek, nejméně 10; méně = plynulejší
 
 # ---- obrazovka ----
 W = width()
@@ -57,7 +57,7 @@ zivoty = ZIVOTY
 naboje = 0
 body = 0
 zbyva = 0                       # kolik pokladů chybí
-blesk = 0                       # kolik snímků ještě svítí výstřel
+blesk = 0                       # kolik ms ještě svítí výstřel
 zasah = 0
 ukaz_mapu = true
 hotovo = false
@@ -68,6 +68,7 @@ otaceni = 0
 plan = []
 dvere = 0
 stisk = {}
+duch_ms = 0                     # čas od posledního kroku duchů
 ms = SNIMEK                     # jak dlouho trval poslední snímek
 veci = []                       # duchové, poklady a náboje
 hloubka = array(W, 0)           # vzdálenost zdi v každém sloupci
@@ -262,7 +263,7 @@ func kresli() {
     if blesk {
         color(0x0E)
         put(x - 1, R - 4, "\\│/")
-        blesk -= 1
+        blesk = max(0, blesk - ms)
     }
     color(0x87)
     put(x - 1, R - 3, "│ │")
@@ -280,7 +281,7 @@ func kresli() {
         put(W - N - 1 + px / 256, py / 512, "\x1A\x19\x1B\x18"[(smer + 128) % 1024 / 256])
     }
     color(zasah ? 0x4F : 0x1F)
-    if zasah { zasah -= 1 }
+    zasah = max(0, zasah - ms)
     put(0, R, pad(" Úroveň " + uroven + "   Životy " + repeat("\x03", zivoty) + "   Poklady zbývá " + zbyva
         + "   Náboje " + naboje + "   Body " + body + (zbyva ? "" : "   DVEŘE JSOU OTEVŘENÉ!"), W))
     if W > 110 { put(W - 30, R, "mezera střílí  M mapa  Esc") }
@@ -300,7 +301,7 @@ func krok(dx, dy) {             # každý směr zvlášť, aby se dalo klouzat p
 func vystrel() {
     if not naboje { return }
     naboje -= 1
-    blesk = 3
+    blesk = 100
     let cil = -1
     for i = 0 to len(veci) - 1 {                        # nejbližší duch u středu, který není za zdí
         let o = veci[i]
@@ -310,6 +311,12 @@ func vystrel() {
 }
 
 func ozij() {                   # duchové a sbírání věcí
+    let v = 0
+    duch_ms += ms
+    if duch_ms >= 40 {          # po větších krocích, malé by se zaokrouhlily na nulu
+        v = (DUCH + uroven * 25) * duch_ms / 1000
+        duch_ms = 0
+    }
     let i = 0
     while i < len(veci) {
         let o = veci[i]
@@ -318,13 +325,12 @@ func ozij() {                   # duchové a sbírání věcí
         let daleko = abs(dx) + abs(dy)
         if o.druh == "duch" {
             if daleko < 2500 and daleko > 0 {
-                let v = (DUCH + uroven * 25) * ms / 1000
                 o.x += dx * v / daleko
                 o.y += dy * v / daleko
             }
             if daleko < 130 {
                 zivoty -= 1
-                zasah = 12
+                zasah = 400
                 let m = misto()
                 o.x = m[0]
                 o.y = m[1]
@@ -384,7 +390,7 @@ while zivoty > 0 and not konec {
         nova_uroven()
     }
     kresli()
-    sleep(max(0, SNIMEK - (ticks() - t)))
+    sleep(max(10, SNIMEK - (ticks() - t)))
     ms = max(10, min(100, ticks() - t))
 }
 msg("Bludiště 3D", (zivoty > 0 ? "Konec hry." : "Duchové tě dostali!") + "\nÚroveň " + uroven + ", body: " + body)
