@@ -22,7 +22,7 @@ uložené soubory zůstanou.
 | Kde | Klávesy |
 |---|---|
 | Terminál | F1 nápověda, F2 Kalash Commander, F3 poslední příkaz, F4 editor, F5 monitor systému, Tab doplnění, ↑↓ historie, PgUp předchozí výpis |
-| Editor | F2 uložit, F3 hledat, F5 uložit jako, F9 spustit skript, Shift+šipky označení, Ctrl+C/X/V, Esc konec |
+| Editor | F2 uložit, F3 hledat, F5 uložit jako, F6 návod a příklady, F9 spustit skript, Shift+šipky označení, Ctrl+C/X/V, Esc konec |
 | Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor |
 | Všude | F12 klávesnice CZ/US |
 
@@ -52,6 +52,10 @@ Hodnoty jsou celá čísla (32 bitů), texty, pole a `null`. Pole se předávaj�
 Proměnná poprvé přiřazená ve funkci je místní, pokud stejnojmenná globální neexistuje;
 `let x = ...` vytvoří místní vždy. Ctrl+C skript přeruší.
 
+V editoru (i z Commanderu) otevře F6 vpravo návod: seznam všech funkcí a příkazů
+s parametry a příklady. Stojí-li kurzor na názvu funkce, otevře se rovnou u ní.
+Enter vloží příklad do textu, Tab přepne zpět do editoru, F6 návod zavře.
+
 ## Účty a protokol
 
 `USER ADD jméno` založí účet a od té chvíle se při startu vyžaduje přihlášení; `LOCK`
@@ -80,6 +84,7 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/edit.c      editor
     kernel/kc.c        Kalash Commander
     kernel/script.c    KalashScript
+    kernel/ksdoc.c     návod ke KalashScriptu (příklady z něj spouští i test)
     kernel/sysmon.c    monitor systému
     kernel/auth.c      účty a přihlášení
     kernel/log.c       protokol událostí

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Integracni test: nabootuje KalashOS v QEMU, pise na klavesnici, cte obrazovku
 a nakonec overi disk nezavislymi nastroji (fsck.fat, mtools).
-Bezi v 8 nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
+Bezi v 11 nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
 Pouziti: test.py boot.bin kernel.bin [adresar_pro_screenshoty]"""
-import hashlib, json, os, re, socket, subprocess, sys, tempfile, time
+import ast, hashlib, json, os, re, socket, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -144,7 +144,9 @@ def run_part(part):
         try:
             if part is skripty:
                 pridej_skripty(img, tmp)
-            vm = boot(img, tmp, name == 'editor', 'cirrus' if part is textovy_rezim else 'std')
+            if part in (priklady, navod, navod_text):
+                pridej_priklady(img, tmp)
+            vm = boot(img, tmp, name == 'editor', 'cirrus' if part in TEXT else 'std')
             part(vm)
             vm.type('exit')
             try:
@@ -349,9 +351,10 @@ def commander(vm):
     vm.key('f2')
     vm.wait('Kalash Commander, volno')
     vm.shot('8-commander')
-    seen = {row(vm, vm.h - 2) for _ in range(40) if not time.sleep(.1)}
-    if vm.w == 80:
-        check(len(seen) > 5, 'KC: dlouhy popis dole roluje', seen)
+    vm.type('r')
+    time.sleep(.2)
+    seen = {row(vm, vm.h - 2) for _ in range(30) if not time.sleep(.1)}
+    check(seen == {' README.TXT'}, 'KC: dole stoji jen relativni cesta', seen)
     vm.key('f7')
     vm.wait('Nový adresář')
     vm.type('kcdir\n')
@@ -552,6 +555,14 @@ def skripty(vm):
     check('Ahoj, Pavel!' in vm.wait('10 x 7 =  70'), 'AHOJ')
     vm.cmd('cd ..')
     check('Zkopírováno: 4  beze změny: 0' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA', vm.screen())
+    vm.cmd('cd skripty')
+    for path, rel in (('had.ks', 'HAD.KS'), ('..\\readme.txt', '..\\README.TXT'), ('..\\zal\\had.ks', '..\\ZAL\\HAD.KS')):
+        vm.type(f'edit {path}\n')
+        vm.wait('VKLÁDÁNÍ')
+        check(row(vm, vm.h - 2).startswith(f' {rel}  '), 'relativni cesta ' + rel, row(vm, vm.h - 2))
+        vm.key('esc')
+        vm.wait('PŘIPRAVEN')
+    vm.cmd('cd ..')
     check('Zkopírováno: 0  beze změny: 4' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA podruhe')
 
 
@@ -582,7 +593,101 @@ def grafika(vm):
     vm.wait('PŘIPRAVEN')
 
 
-PARTS = [editor, soubory, adresare, commander, sprava, skripty, textovy_rezim, grafika]
+def docs():
+    """Hesla navodu z kernel/ksdoc.c jako n-tice retezcu."""
+    t = open(HERE + '/../kernel/ksdoc.c', encoding='utf-8').read()
+    return ast.literal_eval('[' + t.split('/* DOCS */')[1].split('/* KONEC */')[0].replace('{ "', '("').replace('" },', '"),') + ']')
+
+
+def pridej_priklady(img, tmp):
+    f = os.path.join(tmp, 'ks')
+
+    def put(name, text):
+        with open(f, 'wb') as o:
+            o.write(text.replace('\n', '\r\n').encode('cp852'))
+        mt('mcopy', '-i', img, f, f'::/{name}.KS')
+    for i, d in enumerate(docs()):
+        put(f'D{i}', d[5] + f'append("OK.TXT", "{i} ")\n')
+    put('VSE', f'for i = 0 to {len(docs()) - 1} {{ run("RUN D" + i) }}\ncls()\nprint("VSECHNO HOTOVO")\n')
+    put('X', 'x = 1\nprint(sub("abc", 1))\n')
+
+
+def priklady(vm):
+    src = open(HERE + '/../kernel/script.c', encoding='utf-8').read()
+    names = set(re.findall(r'\{ "(\w+)", \d+, \w+, f_', src))
+    check(len(names) > 50 and names <= {d[1] for d in docs()}, 'navod popisuje vsechny funkce', names - {d[1] for d in docs()})
+    vm.key('f12')
+    vm.type('vse\n')
+    for _ in range(300):                            # Enter obslouzi okna, input() a key()
+        if 'VSECHNO HOTOVO' in vm.screen():
+            break
+        vm.key('ret')
+        time.sleep(.15)
+    vm.wait('VSECHNO HOTOVO')
+    time.sleep(.3)
+    vm.cmd('type ok.txt')
+    done = set(vm.raw()[::2].decode('cp852').split())       # radky se zalamuji i uvnitr cisel
+    bad = [d[1] for i, d in enumerate(docs()) if str(i) not in done and d[1] != 'exit']
+    check(not bad, f'vsech {len(docs())} prikladu z navodu funguje', bad)
+
+
+def navod(vm):
+    """F6 v editoru otevrenem z Commanderu."""
+    half = vm.w // 2
+    right = lambda: '\n'.join(l[half:] for l in vm.screen().split('\n'))
+    left = lambda: '\n'.join(l[:half].rstrip() for l in vm.screen().split('\n'))
+    vm.key('f12')
+    vm.key('f2')
+    vm.wait('Kalash Commander')
+    vm.type('x')
+    vm.key('f4')
+    vm.wait('VKLÁDÁNÍ')
+    vm.keys('down', *['right'] * 7, 'f6')            # kurzor na "sub"
+    vm.wait('návod')
+    s = right()
+    check('sub(text, od, delka)' in s and 'záporné od' in s and 'print(sub(s, 0, 6)' in s, 'F6 otevre navod u slova pod kurzorem', s)
+    check('\nx = 1\nprint(sub("abc", 1))' in left(), 'editor zustal vlevo', left())
+    vm.shot('18-navod' if vm.w > 80 else '19-navod-text')
+    seen = {row(vm, 0)[29:-26] for _ in range(40) if not time.sleep(.1)}
+    check(len(seen) > 5 and any('C:\\X.KS' in x for x in seen), 'nahore klouze cela cesta', seen)
+    check(row(vm, vm.h - 2).startswith(' X.KS  '), 'dole relativni cesta', row(vm, vm.h - 2))
+    vm.key('home')
+    vm.wait('jmeno = hodnota')
+    vm.key('right')
+    vm.wait('print(a, b, ...)')
+    vm.key('end')
+    vm.wait('XCOPY adresář cíl')
+    check('run("XCOPY")' in right(), 'prikazy terminalu v navodu', right())
+    vm.key('home')
+    for _ in range(3):
+        vm.key('down')
+    vm.wait('if podmínka')
+    vm.key('ret')
+    time.sleep(.3)
+    s = left()
+    check('print(sub("abc", 1))\nvek = 18\nif vek < 15 {\n    print("dítě")' in s, 'Enter vlozi priklad pod radek', s)
+    vm.type('# psani')
+    vm.wait('# psani')
+    vm.key('f9')
+    s = vm.wait('Hotovo, stiskněte')
+    check('\nbc\ndospělý\n' in s, 'vlozeny priklad jde rovnou spustit', s)
+    vm.key('spc')
+    vm.wait('návod')
+    vm.keys('f6', 'f6')
+    time.sleep(.3)
+    check('návod' not in vm.screen(), 'F6 navod zavre', vm.screen())
+    vm.key('esc')
+    vm.wait('Kalash Commander')
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+
+
+def navod_text(vm):
+    navod(vm)
+
+
+PARTS = [editor, soubory, adresare, commander, sprava, skripty, textovy_rezim, grafika, priklady, navod, navod_text]
+TEXT = [textovy_rezim, navod_text]
 AFTER = {editor: persistence, sprava: prihlaseni}
 start = time.time()
 with ThreadPoolExecutor(max(1, min(len(PARTS), (os.cpu_count() or 2) - 2))) as ex:

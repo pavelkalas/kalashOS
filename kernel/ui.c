@@ -46,23 +46,21 @@ void le_draw(LineEd *l, int x, int y, int w, u8 attr)
 #define SC_GAP 7                                    /* mezera s kosoctvercem mezi koncem a zacatkem */
 static struct { int x, y, w, len, pos; u8 attr; u32 next; char s[320]; } sc[SC_MAX];
 
+/* delka jednoho kolecka: dlouhy text ma mezeru, kratky obiha pres celou sirku */
+static int period(int i) { return sc[i].len >= sc[i].w ? sc[i].len + SC_GAP : sc[i].w; }
+
 static void scroll_draw(int i)
 {
+    int p = period(i);
     for (int k = 0; k < sc[i].w; k++) {
-        int j = (sc[i].pos + k) % (sc[i].len + SC_GAP);
-        u8 c = j < sc[i].len ? sc[i].s[j] : j == sc[i].len + SC_GAP / 2 ? 0x04 : ' ';
+        int j = (sc[i].pos + k) % p;
+        u8 c = j < sc[i].len ? sc[i].s[j] : p > sc[i].w && j == sc[i].len + SC_GAP / 2 ? 0x04 : ' ';
         v_put(sc[i].x + k, sc[i].y, c, sc[i].attr, BL_NONE);
     }
 }
 
-void ui_scroll(int i, int x, int y, int w, const char *text, u8 attr)
+void ui_slide(int i, int x, int y, int w, const char *text, u8 attr)
 {
-    int len = strlen(text);
-    if (len <= w) {                                 /* vejde se: stoji */
-        sc[i].w = 0;
-        for (int k = 0; k < w; k++) v_put(x + k, y, k < len ? text[k] : ' ', attr, BL_NONE);
-        return;
-    }
     bool same = sc[i].w == w && sc[i].x == x && sc[i].y == y && !strncmp(sc[i].s, text, sizeof sc[i].s - 1);
     sc[i].attr = attr;
     if (!same) {
@@ -74,13 +72,21 @@ void ui_scroll(int i, int x, int y, int w, const char *text, u8 attr)
     scroll_draw(i);
 }
 
+void ui_scroll(int i, int x, int y, int w, const char *text, u8 attr)
+{
+    int len = strlen(text);
+    if (len > w) { ui_slide(i, x, y, w, text, attr); return; }
+    sc[i].w = 0;                                    /* vejde se: stoji */
+    for (int k = 0; k < w; k++) v_put(x + k, y, k < len ? text[k] : ' ', attr, BL_NONE);
+}
+
 void ui_scroll_clear(void) { for (int i = SC_TITLE + 1; i < SC_MAX; i++) sc[i].w = 0; }
 
 static void scroll_tick(void)
 {
     for (int i = 0; i < SC_MAX; i++) {
         if (!sc[i].w || (int)(ticks - sc[i].next) < 0) continue;
-        sc[i].pos = (sc[i].pos + 1) % (sc[i].len + SC_GAP);
+        sc[i].pos = (sc[i].pos + 1) % period(i);
         sc[i].next = ticks + (sc[i].pos ? 10 : 150);
         scroll_draw(i);
     }

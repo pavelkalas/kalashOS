@@ -44,7 +44,20 @@ static bool selection(int *a, int *b)
     return true;
 }
 
-static void title(void) { ui_title(fname[0] ? fname : "(nový soubor)", dirty ? " \x07 NEULOŽENO " : NULL); }
+/* nahore uprostred klouze cela cesta */
+static void draw_path(void)
+{
+    char p[PATHMAX + 2];
+    int w = SCR_W > 108 ? 50 : SCR_W - 58;          /* aby nezasahla do znacky a hodin */
+    snprintf(p, sizeof p, fname[0] ? "C:%s" : "(nový soubor)", fname);
+    ui_slide(SC_PATH, (SCR_W - w) / 2, 0, w, p, 0x1F);
+}
+
+static void title(void)
+{
+    ui_title(" ", dirty ? " \x07 NEULOŽENO " : NULL);
+    draw_path();
+}
 
 static void touch(void)
 {
@@ -74,26 +87,8 @@ static bool insert(const char *s, int n)
     return true;
 }
 
-/* barva znaku ve skriptu .KS; vola se pro znaky radku postupne zleva */
-static int  hl_end, hl_skip;
-static u8   hl_col, hl_quote;
-
-static u8 highlight(int p)
-{
-    u8 c = tb[p];
-    if (hl_quote) {
-        if (p == hl_skip) return 0x1E;
-        if (c == '\\' && hl_quote == '"') hl_skip = p + 1;
-        else if (c == hl_quote) hl_quote = 0;
-        return 0x1E;
-    }
-    if (p < hl_end) return hl_col;
-    if (c == '"' || c == '\'') { hl_quote = c; return 0x1E; }
-    if (c == '#' || (c == '/' && tb[p + 1] == '/')) { hl_end = eol(p); return hl_col = 0x1A; }
-    if (!wordch(c)) return T_ATTR;
-    for (hl_end = p; hl_end < tlen && wordch(tb[hl_end]); hl_end++) { }
-    return hl_col = isdig(c) ? 0x1D : script_keyword(tb + p, hl_end - p) ? 0x1F : tb[hl_end] == '(' ? 0x1B : T_ATTR;
-}
+static bool docs, doc_focus;                        /* navod vpravo (F6) a jestli ma klavesnici */
+static int width(void) { return docs ? SCR_W / 2 : SCR_W; }
 
 static void draw(void)
 {
@@ -101,7 +96,7 @@ static void draw(void)
     if (ln < top_line) top_line = ln;
     if (ln >= top_line + ROWS) top_line = ln - ROWS + 1;
     if (col < left) left = col;
-    if (col >= left + SCR_W) left = col - SCR_W + 1;
+    if (col >= left + width()) left = col - width() + 1;
     int p = 0;
     for (int n = top_line; n > 0; n--) p = eol(p) + 1;
     selection(&a, &b);
@@ -109,33 +104,43 @@ static void draw(void)
     bool past = false;
     for (int r = 0; r < ROWS; r++) {
         int c = 0;
-        hl_end = hl_quote = 0;
-        hl_skip = -1;
+        int start = p;
         if (!past)
             for (; p < tlen && tb[p] != '\n'; p++) {
-                u8 at = hl_on ? highlight(p) : T_ATTR;
+                u8 at = hl_on ? code_color(tb + start, tlen - start, p - start) : T_ATTR;
                 if (p >= a && p < b) at = 0x70;
                 int e = tb[p] == '\t' ? (c | 7) + 1 : c + 1;
                 for (; c < e; c++)
-                    if (c >= left && c < left + SCR_W)
+                    if (c >= left && c < left + width())
                         v_put(c - left, 1 + r, tb[p] == '\t' ? ' ' : tb[p], at, BL_NONE);
             }
         int x = c - left;
         if (x < 0) x = 0;
-        if (!past && p < tlen && p >= a && p < b && x < SCR_W) v_put(x++, 1 + r, ' ', 0x70, BL_NONE);
-        for (; x < SCR_W; x++) v_put(x, 1 + r, ' ', T_ATTR, BL_NONE);
+        if (!past && p < tlen && p >= a && p < b && x < width()) v_put(x++, 1 + r, ' ', 0x70, BL_NONE);
+        for (; x < width(); x++) v_put(x, 1 + r, ' ', T_ATTR, BL_NONE);
         if (p >= tlen) past = true;
         p++;
     }
+    if (docs) doc_draw(width(), SCR_W - width(), doc_focus, hl_on);
     char s[MAX_W], num[16];
     v_fill(0, STAT, SCR_W, 1, ' ', S_ATTR);
-    snprintf(s, sizeof s, " Řádek %d/%d  Sloupec %d", ln + 1, line_no(tlen) + 1, col + 1);
-    v_text(0, STAT, s, S_ATTR, BL_NONE);
-    snprintf(s, sizeof s, "%s bajtů", fmt_num(tlen, num));
-    v_text(45, STAT, s, S_ATTR, BL_NONE);
+    if (fname[0]) {                                 /* vlevo relativni cesta; dlouhe zustane konec */
+        char rel[PATHMAX * 2];
+        int w = SCR_W - (SCR_W > 100 ? 66 : 48), n;
+        fs_relpath(fname, rel, sizeof rel);
+        n = strlen(rel);
+        v_text(1, STAT, n > w ? rel + n - w : rel, 0x3F, BL_NONE);
+    }
+    if (SCR_W > 100) {
+        snprintf(s, sizeof s, "%s bajtů", fmt_num(tlen, num));
+        v_text(SCR_W - 64, STAT, s, S_ATTR, BL_NONE);
+    }
+    snprintf(s, sizeof s, "Řádek %d/%d  Sloupec %d", ln + 1, line_no(tlen) + 1, col + 1);
+    v_text(SCR_W - 46, STAT, s, S_ATTR, BL_NONE);
     v_text(SCR_W - 14, STAT, ro ? "JEN PRO ČTENÍ" : ovr ? "PŘEPISOVÁNÍ" : "VKLÁDÁNÍ", 0x31, BL_NONE);
     v_cursor_block(ovr);
     v_cursor(col - left, 1 + ln - top_line);
+    v_cursor_show(!doc_focus);
 }
 
 static bool save(bool as)
@@ -189,6 +194,7 @@ static void help(void)
         "Ctrl+C / X / V  kopírovat, vyjmout, vložit\n"
         "Ctrl+Y          smazat řádek       Ins  vkládání/přepis\n"
         "Ctrl+Home/End   začátek/konec      Ctrl+\x1b/\x1a  po slovech\n"
+        "F6              návod a příklady vedle textu\n"
         "F9              uložit a spustit skript (.KS, .BAT)\n"
         "F12             klávesnice CZ/US   Esc, F10  konec", false);
 }
@@ -233,9 +239,49 @@ static bool navigate(int k)
 
 static void footer(void)
 {
-    ui_footer(ro ? "F1 Pomoc|F3 Hledat|F4 Další|F10 Konec"
-                 : "F1 Pomoc|F2 Uložit|F3 Hledat|F4 Další|F5 Uložit jako|F9 Spustit|F10 Konec",
+    if (doc_focus) {
+        ui_footer("\x18\x19 Výběr|\x1b\x1a Skupina|Enter Vložit příklad|Tab Do editoru|F6 Zavřít", "NÁVOD", 0x2F);
+        return;
+    }
+    ui_footer(ro ? "F1 Pomoc|F3 Hledat|F4 Další|F6 Návod|F10 Konec"
+                 : "F1 Pomoc|F2 Uložit|F3 Hledat|F4 Další|F5 Jako|F6 Návod|F9 Spusť|F10 Konec",
               ro ? "PROHLÍŽENÍ" : "EDITOR", 0x2F);
+}
+
+/* F6: otevrit navod u slova pod kurzorem */
+static void docs_open(void)
+{
+    int a = cur, b = cur;
+    while (a > 0 && wordch(tb[a - 1])) a--;
+    while (b < tlen && wordch(tb[b])) b++;
+    doc_find(tb + a, b - a);
+    docs = doc_focus = true;
+    footer();
+}
+
+static void docs_close(void)
+{
+    docs = doc_focus = false;
+    ui_scroll_clear();
+    footer();
+}
+
+static void docs_key(int k)
+{
+    if (k == KEY_F6 || k == KEY_ESC) docs_close();
+    else if (k == KEY_TAB) { doc_focus = false; footer(); }
+    else if (k == KEY_ENTER) {
+        if (ro) { ui_msg("Návod", "Soubor je otevřený jen pro čtení.", false); return; }
+        const char *s = doc_example(hl_on);
+        int n = strlen(s);
+        anchor = -1;
+        cur = eol(cur);                             /* na prazdny radek, jinak pod aktualni */
+        if (bol(cur) != cur && !insert("\n", 1)) return;
+        if (insert(s, n) && s[n - 1] != '\n') insert("\n", 1);
+        want = col_of(cur);
+        doc_focus = false;
+        footer();
+    } else doc_key(k);
 }
 
 static bool load(const char *path)
@@ -271,7 +317,7 @@ void edit_run(const char *path, bool readonly)
     ro = readonly;
     cur = top_line = left = want = 0;
     anchor = -1;
-    dirty = ovr = false;
+    dirty = ovr = docs = doc_focus = false;
     if (!load(path)) goto out;
     hl_on = strlen(fname) > 3 && !strcmp(fname + strlen(fname) - 3, ".KS");
     title();
@@ -281,7 +327,9 @@ void edit_run(const char *path, bool readonly)
         int a, b;
         draw();
         int k = getkey();
+        if (doc_focus && k != KEY_F9 && k != KEY_F2 && k != KEY_F1 && k != KEY_F10) { docs_key(k); continue; }
         if (navigate(k)) continue;
+        if (k == KEY_F6) { docs_open(); continue; }
         if (k == KEY_ESC || k == KEY_F10 || k == CTRL('Q')) {
             if (!dirty) break;
             int r = ui_ask("Neuložené změny", "Soubor byl změněn. Uložit před ukončením?", "Ano|Ne|Zpět", true);
@@ -340,6 +388,7 @@ void edit_run(const char *path, bool readonly)
         want = col_of(cur);
     }
 out:
+    ui_scroll_clear();
     v_cursor_block(false);
     v_restore(&saved);
     active = false;

@@ -649,7 +649,7 @@ static void c_run(Args *a)
         if (!run_script(a->argv[0], a)) fail(E_NOTFOUND, a->argv[0]);
         return;
     }
-    term_puts("KalashScript - skripty s příponou .KS. V editoru se spouštějí klávesou F9.\n\n"
+    term_puts("KalashScript - skripty s příponou .KS. V editoru: F9 spustí, F6 otevře návod s příklady.\n\n"
         " x = 5   s = \"text\"   p = [1, 2, 3]   p[0] = 9      # poznámka\n"
         " if x > 3 { ... } else if x == 1 { ... } else { ... }\n"
         " while x < 9 { x += 1 }    break  continue\n"
@@ -734,6 +734,15 @@ const Cmd cmds[] = {
     { "XCOPY", "", "XCOPY adresář cíl", "Kopíruje celý adresář", c_xcopy },
     { NULL, NULL, NULL, NULL, NULL }
 };
+
+bool shell_cmd_info(int i, const char **name, const char **usage, const char **desc)
+{
+    if (!cmds[i].name) return false;
+    *name = cmds[i].name;
+    *usage = cmds[i].usage;
+    *desc = cmds[i].desc;
+    return true;
+}
 
 static const Cmd *find_cmd(const char *s, int len)
 {

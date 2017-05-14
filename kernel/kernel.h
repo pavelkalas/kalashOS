@@ -133,6 +133,7 @@ int  fs_init(void);
 const char *fs_error(int e);
 int  fs_abspath(const char *in, char *out);      /* normalizuje a overi cestu */
 void path_join(char *out, const char *dir, const char *name);
+void fs_relpath(const char *abs, char *out, int size);     /* vzhledem k aktualnimu adresari */
 int  fs_stat(const char *path, Ent *e);
 int  fs_opendir(const char *path, Dir *d);
 bool fs_next(Dir *d, Ent *e);
@@ -174,8 +175,9 @@ void ui_msg(const char *title, const char *msg, bool warn);
 bool ui_input(const char *title, const char *label, char *buf, int max);
 bool ui_password(const char *title, const char *label, char *buf, int max);
 /* text, ktery se do sirky w nevejde, sam roluje; kazde misto ma svuj slot */
-enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_INFO, SC_LINES, SC_MAX = SC_LINES + MAX_H };
+enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_PATH, SC_LINES, SC_MAX = SC_LINES + MAX_H };
 void ui_scroll(int slot, int x, int y, int w, const char *text, u8 attr);
+void ui_slide(int slot, int x, int y, int w, const char *text, u8 attr);     /* klouze i kratky text */
 void ui_scroll_clear(void);              /* zrusi vse krome titulku */
 
 /* ---- log.c ---- */
@@ -203,6 +205,14 @@ int  readline(char *buf, int max, bool shell);
 bool is_runnable(const char *name);
 int  script_run(const char *path, int argc, char **argv);  /* 0 = OK, >0 = radek chyby, <0 = chyba souboru */
 bool script_keyword(const char *s, int len);
+u8   code_color(const char *b, int len, int p);     /* barva znaku; volat od zacatku radku postupne */
+bool shell_cmd_info(int i, const char **name, const char **usage, const char **desc);
+
+/* ---- ksdoc.c: navod vedle editoru ---- */
+void doc_draw(int x, int w, bool focus, bool script);
+bool doc_key(int k);
+void doc_find(const char *word, int len);            /* vybere heslo podle slova */
+const char *doc_example(bool script);
 extern int script_error_line;            /* posledni chyba, 0 = zadna */
 void edit_run(const char *path, bool readonly);
 void kc_run(void);

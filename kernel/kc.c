@@ -71,25 +71,19 @@ static void draw(int i)
     v_text(x + 2, 4 + LIST, b, 0x1E, BL_NONE);
 }
 
-/* podrobnosti o vybrane polozce; dlouhy text roluje */
-static void draw_info(void)
+/* dole relativni cesta k vybrane polozce */
+static void draw_path(void)
 {
-    char b[320], path[PATHMAX], num[16];
+    char abs[PATHMAX], rel[PATHMAX * 2];
     Panel *p = &pan[act];
-    if (!p->n) { ui_scroll(SC_INFO, 0, SCR_H - 2, SCR_W, "", 0x0F); return; }
-    Ent *e = &p->f[p->sel];
-    if (is_dots(e)) strlcpy(b, " Enter = o úroveň výš  \x04  Tab = druhý panel  \x04  F7 = nový adresář  \x04  F9 = nový soubor  \x04  písmeno = skok na název  \x04  F1 = nápověda", sizeof b);
-    else {
-        path_join(path, p->dir, e->name);
-        int n = snprintf(b, sizeof b, " C:%s  \x04  %s", path, kind(e));
-        if (!(e->attr & A_DIR)) n += snprintf(b + n, sizeof b - n, ", %s bajtů", fmt_num(e->size, num));
-        n += snprintf(b + n, sizeof b - n, "  \x04  změněno %d. %d. %d v %02d:%02d%s%s", e->date & 31, e->date >> 5 & 15,
-                      1980 + (e->date >> 9), e->time >> 11, e->time >> 5 & 63,
-                      e->attr & A_RO ? "  \x04  jen pro čtení" : "", e->attr & A_HID ? "  \x04  skrytý" : "");
-        snprintf(b + n, sizeof b - n, "  \x04  Enter = %s  \x04  F5 = kopírovat  \x04  F6 = přesunout  \x04  F8 = smazat",
-                 e->attr & A_DIR ? "otevřít" : is_runnable(e->name) ? "spustit, F4 = upravit" : "upravit, F3 = číst");
-    }
-    ui_scroll(SC_INFO, 0, SCR_H - 2, SCR_W, b, 0x0F);
+    bool real = p->n && !is_dots(&p->f[p->sel]);
+    path_join(abs, p->dir, real ? p->f[p->sel].name : "");
+    int n = strlen(abs);
+    if (!real && n > 1) abs[n - 1] = 0;
+    fs_relpath(abs, rel, sizeof rel);
+    v_fill(0, SCR_H - 2, SCR_W, 1, ' ', 0x0F);
+    n = strlen(rel);
+    v_text(1, SCR_H - 2, n > SCR_W - 2 ? rel + n - (SCR_W - 2) : rel, 0x0F, BL_NONE);
 }
 
 static void draw_all(void)
@@ -99,7 +93,7 @@ static void draw_all(void)
     ui_title(b, NULL);
     draw(0);
     draw(1);
-    draw_info();
+    draw_path();
     ui_footer("F1 Pomoc|F3 Číst|F4 Edit|F5 Kopie|F6 Přesun|F7 Adr|F8 Smaž|F9 Nový|F10 Konec", NULL, 0);
 }
 

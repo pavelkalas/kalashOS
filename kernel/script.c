@@ -216,6 +216,27 @@ bool script_keyword(const char *s, int len)
 
 static bool alpha(u8 c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || toup(c) != tolow(c); }
 
+/* zvyrazneni syntaxe pro editor a navod; b je radek, p == 0 zacina novy */
+u8 code_color(const char *b, int len, int p)
+{
+    static int end, skip;
+    static u8 col, quote;
+    u8 c = b[p];
+    if (!p) { end = 0; skip = -1; quote = 0; }
+    if (quote) {
+        if (p == skip) return 0x1E;
+        if (c == '\\' && quote == '"') skip = p + 1;
+        else if (c == quote) quote = 0;
+        return 0x1E;
+    }
+    if (p < end) return col;
+    if (c == '"' || c == '\'') { quote = c; return 0x1E; }
+    if (c == '#' || (c == '/' && p + 1 < len && b[p + 1] == '/')) { end = len; return col = 0x1A; }
+    if (!alpha(c) && !isdig(c)) return 0x17;
+    for (end = p; end < len && (alpha(b[end]) || isdig(b[end])); end++) { }
+    return col = isdig(c) ? 0x1D : script_keyword(b + p, end - p) ? 0x1F : end < len && b[end] == '(' ? 0x1B : 0x17;
+}
+
 static const char *intern(const char *s, int len)
 {
     for (int i = 0; i < S->nnames; i++)

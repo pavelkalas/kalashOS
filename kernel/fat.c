@@ -205,6 +205,25 @@ void path_join(char *out, const char *dir, const char *name)
     snprintf(out, PATHMAX, "%s%s%s", dir, n && dir[n - 1] == '\\' ? "" : "\\", name);
 }
 
+void fs_relpath(const char *abs, char *out, int size)
+{
+    int common = 0, n = 0;                          /* konec posledni spolecne casti */
+    out[0] = 0;
+    if (fs_cwd[1])
+        for (int i = 0;; i++) {
+            bool ea = !abs[i] || abs[i] == '\\', ec = !fs_cwd[i] || fs_cwd[i] == '\\';
+            if (ea && ec) common = i;
+            if (abs[i] != fs_cwd[i] || !abs[i]) break;
+        }
+    if (fs_cwd[1])
+        for (const char *p = fs_cwd + common; *p; p++)
+            if (*p == '\\') n += snprintf(out + n, size - n, n ? "\\.." : "..");
+    const char *rest = abs + common;
+    if (*rest == '\\') rest++;
+    if (*rest) snprintf(out + n, size - n, "%s%s", n ? "\\" : "", rest);
+    else if (!n) strlcpy(out, ".", size);
+}
+
 /* je 'sub' totez co 'dir' nebo uvnitr? (absolutni cesty) */
 static bool path_inside(const char *dir, const char *sub)
 {
