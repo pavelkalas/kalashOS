@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 2.2
+KalashOS Enterprise Edition 3.0
 ===============================
 
 Rychlý start:
@@ -37,8 +37,21 @@ Skripty KalashScript (.KS):
   RUN                  přehled jazyka
   RUN SKRIPTY\HAD      spustit ukázku (had, hra)
   RUN SKRIPTY\SIT      síťové nástroje; další: PISKVOR, UKOLY, HODINY
-  EDIT MUJ.KS          napsat vlastní, F9 ho spustí v terminálu dole,
-                       F7 terminál otevře nebo zavře, F6 ukáže návod
+  EDIT MUJ.KS          napsat vlastní, F9 ho spustí v terminálu dole
+  Ctrl+T               nový terminál, i červený KalashScript po řádcích
+
+Editor a weby:
+
+  EDIT WEB\INDEX.HTM   F9 ukáže adresu náhledu pro prohlížeč na PC
+  F8                   Menu: slova, dokumentace HTML, CSS a JS, šablony,
+                       Inteligence (napovídá při psaní, Tab doplní)
+  F6                   dokumentace slova pod kurzorem
+  F7                   terminál pod textem
+  Alt+Tab, Ctrl+Tab    další okno: editor, terminál, menu
+  Ctrl+N, Ctrl+T       nová záložka editoru, nový terminál
+  Ctrl+Mezera, Ctrl+1  přepnutí záložky
+  Ctrl+O               otevře soubor napsaný v nové záložce, jinak výběr
+  F1                   všechny klávesy
 
 Klávesnice se přepíná mezi CZ a US klávesou F12.
 Na CZ klávesnici: \ je AltGr+Q, * je AltGr+- , > je AltGr+. , | je AltGr+W

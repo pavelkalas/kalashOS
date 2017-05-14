@@ -69,8 +69,7 @@ void sysmon_run(void)
 {
     static Screen saved;
     char b[200];
-    v_save(&saved);
-    ui_scroll_clear();
+    ui_full(&saved);
     v_cursor_show(false);
     v_fill(0, 1, SCR_W, SCR_H - 2, ' ', A);
     ui_title("Monitor systému", " \x07 ŽIVĚ ");
@@ -93,8 +92,7 @@ void sysmon_run(void)
     }
     do refresh(); while (!ui_sleep(50));
     getkey();
-    ui_scroll_clear();
-    v_restore(&saved);
+    ui_full_end(&saved);
 }
 
 void about_run(void)

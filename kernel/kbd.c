@@ -83,6 +83,7 @@ static void push_special(u16 k)
 {
     if (shift_l || shift_r) k |= K_SHIFT;
     if (ctrl) k |= K_CTRL;
+    if (alt) k |= K_ALT;
     push(k);
 }
 
@@ -122,13 +123,14 @@ void kbd_irq(void)
     switch (sc) {
     case 0x01: dead = 0; push(KEY_ESC); return;
     case 0x0E: dead = 0; push(KEY_BS); return;
-    case 0x0F: push(KEY_TAB); return;
+    case 0x0F: push(alt || ctrl ? KEY_NEXTWIN : shift_l || shift_r ? KEY_TAB | K_SHIFT : KEY_TAB); return;
     case 0x1C: push(KEY_ENTER); return;
-    case 0x39: push_char(' ', false); return;
+    case 0x39: if (ctrl) push(KEY_NEXTTAB); else push_char(' ', false); return;
     case 0x37: push_char('*', false); return;
     }
     if (e && sc == 0x35) { push_char('/', false); return; }
 
+    if (ctrl && !alt && !altgr && sc >= 0x02 && sc <= 0x0A) { push(KEY_TAB1 + sc - 0x02); return; }     /* Ctrl+1 az 9 */
     int i = key_index(sc);
     if (i < 0) return;
     bool sh = shift_l || shift_r;
@@ -163,6 +165,7 @@ bool kbd_hit(void) { return qhead != qtail; }
 void kbd_flush(void) { qtail = qhead; }
 
 void (*key_wait_hook)(bool waiting);
+bool kbd_full;
 
 int getkey(void)
 {
@@ -185,5 +188,9 @@ int getkey(void)
     if (hook && key_wait_hook) key_wait_hook(false);
     int k = queue[qtail];
     qtail = (qtail + 1) % QSIZE;
+    if (!kbd_full) {                                /* mimo editor nemaji Shift+Tab a Alt+sipky zvlastni vyznam */
+        if (k == (KEY_TAB | K_SHIFT)) k = KEY_TAB;
+        k &= ~K_ALT;
+    }
     return k;
 }

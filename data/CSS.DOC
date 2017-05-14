@@ -1,0 +1,296 @@
+= Zápis a selektory
+@ pravidlo | selektor { vlastnost: hodnota; }
+Selektor říká, kterých prvků se styl týká. Deklarace se oddělují středníkem.
+> h1 {
+>   color: navy;
+>   margin: 0;
+> }
+@ komentar | /* poznámka */
+Jiný zápis komentáře CSS nemá, dvě lomítka nefungují.
+> /* hlavní menu */
+@ trida | .jmeno
+Prvky s class="jmeno". Nejběžnější způsob, jak styly psát.
+> .karta { padding: 16px; }
+@ id | #jmeno
+Prvek s id="jmeno". Přebije třídy, proto se hodí spíš výjimečně.
+> #menu { position: sticky; top: 0; }
+@ kombinace | a b   a > b   a + b   a ~ b
+: a b     b kdekoliv uvnitř a
+: a > b   b přímo uvnitř a
+: a + b   b hned za a
+: a ~ b   všechna b za a
+Vztahy mezi prvky. Čárka spojí víc selektorů s jedním stylem.
+> nav a { color: white; }
+> ul > li { margin: 4px 0; }
+> h1, h2 { line-height: 1.2; }
+@ atribut | [type="text"]   [href^="https"]
+: =     přesná hodnota
+: ^=    začíná na
+: $=    končí na
+: *=    obsahuje
+Výběr podle atributu.
+> a[href$=".pdf"] { color: crimson; }
+@ hover | :hover   :focus-visible   :active
+Stav prvku: myš nad ním, výběr z klávesnice, stisk.
+> button:hover { background: #2456c7; }
+> button:focus-visible { outline: 3px solid orange; }
+@ nth-child | :nth-child(2n)   :first-child   :last-child
+Výběr podle pořadí: odd, even, 3, 2n+1.
+> tr:nth-child(even) { background: #f2f4f8; }
+> li:last-child { border-bottom: 0; }
+@ not | :not(x)   :has(x)   :is(a, b)
+: :not   prvky, které výběru neodpovídají
+: :has   prvky, které uvnitř obsahují x
+: :is    kterýkoliv ze seznamu
+Skládání podmínek.
+> li:not(.hotovo) { font-weight: bold; }
+> form:has(:invalid) button { opacity: .5; }
+@ before | ::before   ::after
+Ozdoba před obsahem nebo za ním. Bez vlastnosti content se nezobrazí.
+> .odkaz::after { content: " >"; }
+@ promenna | --jmeno: hodnota;   var(--jmeno)
+Vlastní proměnná. Zapisuje se do :root, aby platila všude.
+> :root { --hlavni: #2a5bd7; }
+> a { color: var(--hlavni); }
+@ media | @media (min-width: 700px) { ... }
+: min-width, max-width           šířka okna
+: prefers-color-scheme: dark     tmavý režim
+: prefers-reduced-motion         méně animací
+Styly jen za podmínky. Základ pište pro mobil, větší šířky přidávejte.
+> @media (min-width: 700px) {
+>   .obal { display: grid; grid-template-columns: 1fr 2fr; }
+> }
+@ import | @import "soubor.css";
+Vloží jiný soubor se styly, musí být na začátku. Rychlejší je další link v HTML.
+> @import "barvy.css";
+@ specificita | co má přednost
+Styl v atributu, pak #id, pak .trida a [atribut], pak značka. Při shodě platí poslední pravidlo. !important přebije vše, ale špatně se opravuje.
+> p { color: black; }
+> .chyba { color: red; }
+
+= Rozvržení
+@ display | display: hodnota
+: block          celý řádek
+: inline         v řádku, bez šířky a výšky
+: inline-block   v řádku i s rozměry
+: flex           prvky vedle sebe nebo pod sebou
+: grid           mřížka
+: none           nezobrazit
+Způsob, jak se prvek a jeho potomci skládají.
+> .radek { display: flex; gap: 12px; }
+@ flex-direction | flex-direction: row | column
+Směr skládání ve flexu: vedle sebe (row), pod sebe (column).
+> .sloupec { display: flex; flex-direction: column; }
+@ justify-content | justify-content: hodnota
+: flex-start, center, flex-end   zarovnání
+: space-between   krajní prvky ke krajům, zbytek mezi ně
+: space-around, space-evenly     rovnoměrně
+Zarovnání v hlavním směru, ve flexu row vodorovně.
+> .menu { display: flex; justify-content: space-between; }
+@ align-items | align-items: stretch | center | flex-start | flex-end | baseline
+Zarovnání napříč, ve flexu row svisle.
+> .menu { display: flex; align-items: center; }
+@ flex-wrap | flex-wrap: nowrap | wrap
+Jestli se prvky smí zalomit na další řádek.
+> .stitky { display: flex; flex-wrap: wrap; gap: 8px; }
+@ flex | flex: růst zmenšení základ
+: flex: 1         zabere volné místo
+: flex: 0 0 200px   pevná šířka
+Kolik místa si prvek ve flexu vezme.
+> .obsah { flex: 1; }
+> .panel { flex: 0 0 240px; }
+@ gap | gap: řádky sloupce
+Mezera mezi prvky flexu a gridu. Na krajích žádná není.
+> .mrizka { display: grid; gap: 16px 24px; }
+@ grid-template-columns | grid-template-columns: 1fr 2fr
+: fr                 podíl volného místa
+: repeat(3, 1fr)     tři stejné sloupce
+: minmax(200px, 1fr) nejméně 200 px, jinak podíl
+: auto-fit           kolik se jich vejde
+Sloupce mřížky.
+> .karty {
+>   display: grid;
+>   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+>   gap: 16px;
+> }
+@ grid-template-areas | grid-template-areas: "a b" "c c"
+Rozvržení nakreslené jmény, prvky se umístí přes grid-area.
+> .stranka {
+>   display: grid;
+>   grid-template-areas: "hlava hlava" "menu obsah";
+>   grid-template-columns: 200px 1fr;
+> }
+> .menu { grid-area: menu; }
+@ grid-column | grid-column: od / do
+: span 2   přes dva sloupce
+: 1 / -1   přes celou šířku
+Umístění prvku v mřížce. Pro řádky je grid-row.
+> .siroky { grid-column: 1 / -1; }
+@ place-items | place-items: center
+Zkratka pro align-items a justify-items. V gridu vycentruje obsah oběma směry.
+> .stred { display: grid; place-items: center; min-height: 100vh; }
+@ position | position: hodnota
+: static     běžné místo
+: relative   posun vůči sobě, vztažný bod pro absolute
+: absolute   podle nejbližšího rodiče s position
+: fixed      podle okna
+: sticky     drží se u okraje při posouvání
+Umístění mimo běžný tok, spolu s top, right, bottom, left.
+> .lista { position: sticky; top: 0; }
+@ inset | inset: 0
+Zkratka pro top, right, bottom a left.
+> .prekryv { position: fixed; inset: 0; background: rgb(0 0 0 / .5); }
+@ z-index | z-index: číslo
+Pořadí překrývání. Funguje u prvků s position a ve flexu či gridu.
+> .okno { position: fixed; z-index: 100; }
+@ float | float: left | right
+Prvek u kraje, text ho obtéká. Pro rozvržení stránky je lepší flex a grid.
+> img.vpravo { float: right; margin-left: 16px; }
+@ overflow | overflow: visible | hidden | auto | scroll
+Co s obsahem, který se nevejde.
+> .tabulka { overflow-x: auto; }
+
+= Rozměry a mezery
+@ width | width: hodnota
+: px     body
+: %      podíl rodiče
+: rem    násobek písma stránky
+: vw, vh   setina šířky a výšky okna
+Šířka. Bývá lepší kombinovat s max-width.
+> .obal { width: 100%; max-width: 1100px; }
+@ height | height: hodnota
+Výška. Většinou je lepší min-height, aby se vešel delší obsah.
+> .uvod { min-height: 60vh; }
+@ max-width | max-width: hodnota
+Největší šířka. Text se dobře čte do 70 znaků na řádek.
+> article { max-width: 65ch; margin: 0 auto; }
+@ margin | margin: nahoře vpravo dole vlevo
+: auto   vodorovně vycentruje blok s danou šířkou
+Vnější mezera. Dvě hodnoty znamenají svisle a vodorovně.
+> .obal { margin: 0 auto; }
+> h2 { margin: 32px 0 8px; }
+@ padding | padding: nahoře vpravo dole vlevo
+Vnitřní mezera mezi okrajem a obsahem.
+> .tlacitko { padding: 10px 18px; }
+@ box-sizing | box-sizing: border-box
+Šířka pak zahrnuje i padding a border. Nastavuje se pro celou stránku.
+> *, *::before, *::after { box-sizing: border-box; }
+@ aspect-ratio | aspect-ratio: 16 / 9
+Poměr stran, výška se dopočítá.
+> .video { width: 100%; aspect-ratio: 16 / 9; }
+@ object-fit | object-fit: cover | contain
+Jak obrázek vyplní daný rozměr: ořízne se (cover), nebo se vejde celý (contain).
+> .foto { width: 100%; height: 240px; object-fit: cover; }
+@ calc | calc(výraz)   min()   max()   clamp()
+: clamp(nejméně, ideál, nejvíc)
+Výpočet s různými jednotkami. Kolem + a - musí být mezery.
+> .obsah { width: calc(100% - 240px); }
+> h1 { font-size: clamp(1.8rem, 5vw, 3rem); }
+
+= Text
+@ font-family | font-family: písmo, náhradní
+Seznam písem, použije se první dostupné. system-ui je písmo systému.
+> body { font-family: system-ui, sans-serif; }
+@ font-size | font-size: hodnota
+Velikost písma. S rem se řídí nastavením čtenáře.
+> body { font-size: 1.125rem; }
+@ font-weight | font-weight: 400 | 700 | bold
+Tloušťka písma od 100 do 900.
+> .cena { font-weight: 700; }
+@ line-height | line-height: číslo
+Výška řádku jako násobek písma. Pro text kolem 1.5, pro nadpisy 1.2.
+> p { line-height: 1.6; }
+@ text-align | text-align: left | center | right | justify
+Zarovnání textu.
+> .uvod { text-align: center; }
+@ text-decoration | text-decoration: none | underline
+Podtržení odkazů a textu.
+> nav a { text-decoration: none; }
+@ text-transform | text-transform: uppercase | lowercase | capitalize
+Změna velikosti písmen jen pro zobrazení.
+> .stitek { text-transform: uppercase; letter-spacing: .05em; }
+@ letter-spacing | letter-spacing: hodnota
+Mezery mezi písmeny.
+> h1 { letter-spacing: -.02em; }
+@ white-space | white-space: normal | nowrap | pre-wrap
+Zalamování a mezery. nowrap nechá text v jednom řádku.
+> .cena { white-space: nowrap; }
+@ text-overflow | text-overflow: ellipsis
+Tři tečky na konci zkráceného textu. Potřebuje i nowrap a overflow.
+> .nazev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@ list-style | list-style: none | disc | decimal
+Odrážky seznamu.
+> nav ul { list-style: none; padding: 0; }
+@ font-face | @font-face { ... }
+Vlastní písmo ze souboru.
+> @font-face {
+>   font-family: "Moje";
+>   src: url("moje.woff2") format("woff2");
+>   font-display: swap;
+> }
+
+= Barvy a vzhled
+@ color | color: barva
+: #2a5bd7              šestnáctkově
+: rgb(42 91 215 / .5)  s průhledností
+: hsl(220 70% 50%)     odstín, sytost, světlost
+: tomato               jménem
+Barva textu.
+> a { color: #2a5bd7; }
+@ background | background: barva | url() | přechod
+Pozadí. Obrázek přes celou plochu: center / cover.
+> .uvod { background: url("foto.jpg") center / cover; }
+> body { background: #f7f8fb; }
+@ linear-gradient | linear-gradient(směr, barva, barva)
+Plynulý přechod barev, píše se do background.
+> .uvod { background: linear-gradient(135deg, #2a5bd7, #6fc9f2); }
+@ border | border: šířka styl barva
+: solid, dashed, dotted, none   styl čáry
+Rámeček. Jednotlivé strany: border-top, border-right, border-bottom, border-left.
+> .karta { border: 1px solid #d5dbe8; }
+@ border-radius | border-radius: hodnota
+Zaoblení rohů. 50% udělá ze čtverce kruh.
+> .karta { border-radius: 12px; }
+> .avatar { border-radius: 50%; }
+@ box-shadow | box-shadow: x y rozmazání barva
+: inset   stín dovnitř
+Stín prvku. Víc stínů se odděluje čárkou.
+> .karta { box-shadow: 0 4px 16px rgb(0 0 0 / .12); }
+@ outline | outline: šířka styl barva
+Obrys mimo rozměry prvku. Ukazuje výběr z klávesnice, nerušte ho bez náhrady.
+> :focus-visible { outline: 3px solid #f5a623; outline-offset: 2px; }
+@ opacity | opacity: 0 až 1
+Průhlednost celého prvku i s obsahem.
+> .neaktivni { opacity: .5; }
+@ cursor | cursor: pointer | not-allowed | grab | text
+Kurzor myši nad prvkem.
+> button { cursor: pointer; }
+@ filter | filter: blur() brightness() grayscale()
+Úprava obrazu prvku.
+> .foto:hover { filter: brightness(1.1); }
+@ visibility | visibility: visible | hidden
+Skryje prvek, ale jeho místo zůstane prázdné.
+> .cekam { visibility: hidden; }
+
+= Pohyb
+@ transition | transition: vlastnost doba průběh
+: ease, linear, ease-in-out   průběh
+Plynulá změna, když se hodnota změní, třeba při hover.
+> .tlacitko { transition: background .2s ease; }
+@ transform | transform: translate() scale() rotate()
+Posun, zvětšení a otočení bez vlivu na okolí.
+> .karta:hover { transform: translateY(-4px); }
+@ keyframes | @keyframes jmeno { from { } to { } }
+Popis animace po krocích, spouští ji vlastnost animation.
+> @keyframes toceni { to { transform: rotate(360deg); } }
+> .nacitam { animation: toceni 1s linear infinite; }
+@ animation | animation: jmeno doba průběh opakování
+: infinite    pořád dokola
+: alternate   tam a zpět
+: forwards    zůstat v poslední podobě
+Spustí animaci popsanou v keyframes.
+> .nadpis { animation: objevit .4s ease forwards; }
+> @keyframes objevit { from { opacity: 0; } to { opacity: 1; } }
+@ scroll-behavior | scroll-behavior: smooth
+Plynulé posouvání na odkazy uvnitř stránky.
+> html { scroll-behavior: smooth; }

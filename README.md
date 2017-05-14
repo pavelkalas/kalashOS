@@ -22,7 +22,8 @@ uložené soubory zůstanou.
 | Kde | Klávesy |
 |---|---|
 | Terminál | F1 nápověda, F2 Kalash Commander, F3 poslední příkaz, F4 editor, F5 monitor systému, Tab doplnění, ↑↓ historie, PgUp předchozí výpis |
-| Editor | F2 uložit, F3 hledat, F5 uložit jako, F6 návod a příklady, F7 terminál dole, F9 spustit skript v terminálu dole, Shift+F9 přes celou obrazovku, Shift+šipky označení, Ctrl+C/X/V, Esc konec |
+| Terminály v záložkách | Ctrl+T nový, Ctrl+Mezera další, Ctrl+1 až 5 přímo, Ctrl+R přejmenovat, Ctrl+W zavřít |
+| Editor | F2 uložit, F6 dokumentace, F7 terminál, F8 menu, F9 spustit nebo náhled webu, Alt+Tab další okno, F1 všechny klávesy |
 | Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor |
 | Všude | F12 klávesnice CZ/US |
 
@@ -44,6 +45,41 @@ nastavením, třeba když se nepovede rozlišení. Ochrana hesel platí i tehdy.
 Adresu a port zná i QEMU, proto je `tools/run.sh` čte z disku. Po jejich změně se při
 restartu okno QEMU zavře a otevře znovu.
 
+## Editor
+
+Na obrazovce je najednou editor, vpravo menu (F8) a dole terminál (F7). Alt+Tab mezi nimi přepíná,
+okraj aktivního okna bliká. Windows si Alt+Tab obvykle nechají pro sebe, proto totéž dělá Ctrl+Tab.
+Nahoře je celá cesta k souboru a klávesy, dole řádek a sloupec.
+
+**Záložky.** Editor jich má až 9, terminál 5. Ctrl+Mezera a Ctrl+číslo přepínají záložky aktivního
+okna, Ctrl+N otevře nový editor, Ctrl+T nový terminál (černý, nebo červený KalashScript), Ctrl+W
+záložku zavře. Jména nad 12 znaků rolují.
+
+**Otevření souboru.** Do nové záložky napište jméno souboru z aktuální složky a stiskněte Ctrl+O.
+V prázdné záložce otevře Ctrl+O Kalash Commander a vybraný soubor se otevře v editoru.
+
+**Menu.** Slova (české a anglické slovníky, stačí psát začátek), dokumentace HTML, CSS, JavaScriptu
+a KalashScriptu a šablony; Enter vloží slovo nebo příklad do textu. F6 otevře dokumentaci rovnou
+u slova pod kurzorem, i uvnitř `<style>` a `<script>`.
+
+**Inteligence.** Zapíná se v menu nebo v `SETTINGS` a volba se hned uloží na disk. Při psaní nabízí
+značky, atributy, vlastnosti, hodnoty, metody a slova z otevřených souborů i ze slovníků; háčky psát
+nemusíte a jazyk se pozná podle předchozích slov. Tab doplní, Ctrl+↑↓ vybere, Esc skryje. Zároveň
+odsazuje a uzavírá závorky, uvozovky a značky. Slovníky jsou v `\SYSTEM\SLOVA`, slovo na řádek;
+další jazyk přidá soubor `DE_WORDS.TXT` a podobně.
+
+| Klávesa | Pomůcka |
+|---|---|
+| F9 | HTML, CSS a JS zveřejní složku přes HTTP server a ukáže adresu, skript `.KS` a `.BAT` spustí |
+| Ctrl+E, Tab | rozbalí zkratku: `!`, `ul>li.bod*3>a`, v CSS `m10-20`, `df`, `jcc` |
+| Ctrl+B | zkontroluje značky, závorky, uvozovky a středníky a skočí na chybu |
+| Ctrl+P | zformátuje odsazení |
+| Ctrl+K, Ctrl+D, Alt+↑↓ | zakomentuje, zdvojí, posune řádky |
+| Ctrl+L, Ctrl+G | najít a nahradit, přejít na řádek |
+| Ctrl+Z, Ctrl+R | vrátí změnu, zopakuje ji |
+
+Kontrola hledá jen chyby zápisu, neověřuje názvy vlastností ani to, co kód dělá.
+
 ## Skripty KalashScript (.KS)
 
 Spuštění: `RUN skript`, jen jméno skriptu, Enter v Commanderu nebo F9 v editoru
@@ -51,7 +87,10 @@ Spuštění: `RUN skript`, jen jméno skriptu, Enter v Commanderu nebo F9 v edit
 ukázky jsou v `\SKRIPTY` (`AHOJ`, `HADEJ`, `HAD`, `PISKVOR`, `UKOLY`, `HODINY`, `SIT`, `ZALOHA`).
 
 F9 v editoru otevře dole terminál a skript v něm běží, text zůstává nahoře. Když skript
-čeká na `input()` nebo `key()`, klávesnice patří terminálu a jeho nadpis zezelená.
+čeká na `input()` nebo `key()`, klávesnice patří terminálu a v jeho okraji bliká „čeká na vstup“.
+
+Skripty jde psát i po řádcích v červeném terminálu KalashScript (Ctrl+T): výsledek výrazu se hned
+vypíše, proměnné a funkce zůstávají do zavření záložky a fungují v něm i běžné příkazy (`DIR /W`).
 
     func soucet(a, b) { return a + b }
 
@@ -76,10 +115,6 @@ Hodnoty jsou celá čísla (32 bitů), texty, pole, mapy a `null`. Pole a mapy s
 Proměnná poprvé přiřazená ve funkci je místní, pokud stejnojmenná globální neexistuje;
 `let x = ...` vytvoří místní vždy. Ctrl+C skript přeruší.
 
-V editoru (i z Commanderu) otevře F6 vpravo návod: seznam všech funkcí a příkazů
-s parametry a příklady. Stojí-li kurzor na názvu funkce, otevře se rovnou u ní.
-Enter vloží příklad do textu, Tab přepne zpět do editoru, F6 návod zavře.
-
 ## Síť
 
 Podporovaná je karta Intel e1000, kterou `make run` nastaví v QEMU. Adresa se získá přes DHCP
@@ -91,7 +126,6 @@ při prvním použití.
 | `PING server [počet]` | odezva |
 | `NSLOOKUP server` | dotaz na DNS |
 | `GET url [soubor]` | stažení přes http nebo https; `/S` jen zobrazit, `/Y` přepsat bez ptaní |
-
 | `SERVE složka\|soubor [port]` | HTTP server na pozadí; bez parametrů stav, `/STOP` konec, `/N` bez obnovování |
 
 `SERVE \WEB` zveřejní složku na `http://localhost:8080/` v prohlížeči na PC (je-li port obsazený,
@@ -141,16 +175,28 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     third_party/       knihovna BearSSL (licence MIT)
     kernel/ui.c        hlavička, patička, dialogy, rolování dlouhých textů
     kernel/shell.c     příkazový řádek
-    kernel/edit.c      editor
+    kernel/terms.c     terminály v záložkách
+    kernel/edit.c      editor: okna, záložky, úpravy textu
+    kernel/menu.c      panel Menu a slovníky
+    kernel/intel.c     našeptávač
+    kernel/lang.c      barvy, kontrola, formátování a zkratky pro HTML, CSS a JavaScript
+    kernel/pack.c      čtení dat uložených za jádrem
     kernel/kc.c        Kalash Commander
     kernel/script.c    KalashScript
-    kernel/ksdoc.c     návod ke KalashScriptu (příklady z něj spouští i test)
+    kernel/ksdoc.c     dokumentace (příklady KalashScriptu spouští i test)
     kernel/sysmon.c    monitor systému
     kernel/auth.c      účty a přihlášení
     kernel/log.c       protokol událostí
     disk/              výchozí obsah disku C:
+    data/              dokumentace, šablony a slovníky (na obrazu hned za jádrem)
 
 ## Omezení
 
 IPv4, jedno odchozí a 12 příchozích TCP spojení najednou, jen celá čísla ve skriptech. Názvy souborů 8.3, jeden disk (primární ATA master), BIOS/legacy boot.
-Programy `.COM` a `.EXE` pro MS-DOS spustit nejdou.
+Programy `.COM` a `.EXE` pro MS-DOS spustit nejdou. Potřebuje 64 MB paměti, editor otevře soubor do 512 KB.
+
+## Licence dat
+
+`data/CS_WORDS.TXT` a `data/EN_WORDS.TXT` vycházejí z [FrequencyWords](https://github.com/hermitdave/FrequencyWords)
+(Hermit Dave, zdroj OpenSubtitles), licence CC BY-SA 4.0. Seznamy jsou zkrácené, pročištěné a převedené na slovo na řádek;
+platí pro ně stejná licence.

@@ -1,0 +1,219 @@
+= HTML
+@ stranka | celá prázdná stránka
+Základ nového webu se styly a skriptem v samostatných souborech.
+> <!doctype html>
+> <html lang="cs">
+> <head>
+>   <meta charset="utf-8">
+>   <meta name="viewport" content="width=device-width, initial-scale=1">
+>   <title>Stránka</title>
+>   <link rel="stylesheet" href="style.css">
+> </head>
+> <body>
+>   <header>
+>     <h1>Nadpis</h1>
+>   </header>
+>   <main>
+>     <p>Obsah</p>
+>   </main>
+>   <script src="app.js"></script>
+> </body>
+> </html>
+@ navigace | menu s odkazy
+Lišta s názvem webu a odkazy. Styly jsou v šabloně lista.
+> <nav class="lista">
+>   <a class="logo" href="index.htm">Můj web</a>
+>   <a href="sluzby.htm">Služby</a>
+>   <a href="kontakt.htm">Kontakt</a>
+> </nav>
+@ uvod | velký úvod s tlačítkem
+První obrazovka stránky.
+> <section class="uvod">
+>   <h1>Hlavní sdělení</h1>
+>   <p>Jedna věta, proč tu být.</p>
+>   <a class="tlacitko" href="#kontakt">Napište nám</a>
+> </section>
+@ karty | tři karty vedle sebe
+Styly jsou v šabloně mrizka.
+> <section class="karty">
+>   <article class="karta"><h2>První</h2><p>Popis</p></article>
+>   <article class="karta"><h2>Druhá</h2><p>Popis</p></article>
+>   <article class="karta"><h2>Třetí</h2><p>Popis</p></article>
+> </section>
+@ formular | kontaktní formulář
+Políčka mají popisky a kontrolu vyplnění.
+> <form id="formular">
+>   <label>Jméno <input name="jmeno" autocomplete="name" required></label>
+>   <label>E-mail <input type="email" name="email" autocomplete="email" required></label>
+>   <label>Zpráva <textarea name="zprava" rows="5" required></textarea></label>
+>   <button>Odeslat</button>
+> </form>
+@ tabulka | tabulka se záhlavím
+Hlavička, řádky a popisek.
+> <table>
+>   <caption>Ceník</caption>
+>   <thead><tr><th>Služba</th><th>Cena</th></tr></thead>
+>   <tbody>
+>     <tr><td>Návrh</td><td>5 000 Kč</td></tr>
+>     <tr><td>Web</td><td>20 000 Kč</td></tr>
+>   </tbody>
+> </table>
+
+= CSS
+@ zaklad | výchozí styly celé stránky
+Srovná rozdíly mezi prohlížeči a nastaví písmo.
+> *, *::before, *::after { box-sizing: border-box; }
+> body {
+>   margin: 0;
+>   font: 1rem/1.6 system-ui, sans-serif;
+>   color: #1d2433;
+>   background: #f7f8fb;
+> }
+> img { max-width: 100%; height: auto; display: block; }
+> main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+@ promenne | barvy na jednom místě
+Tmavý režim jen vymění hodnoty.
+> :root {
+>   --pozadi: #ffffff;
+>   --text: #1d2433;
+>   --hlavni: #2a5bd7;
+> }
+> @media (prefers-color-scheme: dark) {
+>   :root { --pozadi: #10141f; --text: #e8ecf4; --hlavni: #6fa3ff; }
+> }
+> body { background: var(--pozadi); color: var(--text); }
+@ lista | styl pro menu
+Název vlevo, odkazy vpravo.
+> .lista {
+>   display: flex;
+>   gap: 20px;
+>   align-items: center;
+>   padding: 14px 24px;
+> }
+> .lista .logo { margin-right: auto; font-weight: 700; }
+> .lista a { color: inherit; text-decoration: none; }
+@ mrizka | karty, které se samy poskládají
+Počet sloupců se řídí šířkou okna.
+> .karty {
+>   display: grid;
+>   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+>   gap: 20px;
+> }
+> .karta {
+>   padding: 20px;
+>   border: 1px solid #dbe1ee;
+>   border-radius: 12px;
+>   background: #ffffff;
+> }
+@ tlacitko | tlačítko se stavy
+Myš, klávesnice i vypnuté tlačítko.
+> .tlacitko {
+>   display: inline-block;
+>   padding: 10px 18px;
+>   border: 0;
+>   border-radius: 8px;
+>   background: #2a5bd7;
+>   color: #ffffff;
+>   font: inherit;
+>   text-decoration: none;
+>   cursor: pointer;
+>   transition: background .2s;
+> }
+> .tlacitko:hover { background: #1f49b3; }
+> .tlacitko:focus-visible { outline: 3px solid #f5a623; }
+> .tlacitko:disabled { opacity: .5; cursor: not-allowed; }
+@ stred | vycentrovat na střed obrazovky
+Funguje vodorovně i svisle.
+> .stred {
+>   display: grid;
+>   place-items: center;
+>   min-height: 100vh;
+> }
+@ mobil | odlišnosti pro širší okno
+Základní styly jsou pro mobil, tady se přidá rozvržení pro počítač.
+> @media (min-width: 800px) {
+>   .stranka {
+>     display: grid;
+>     grid-template-columns: 240px 1fr;
+>     gap: 32px;
+>   }
+> }
+
+= JavaScript
+@ klik | reakce na tlačítko
+Najde prvek a přidá obsluhu.
+> const tlacitko = document.querySelector("#tlacitko");
+> tlacitko.addEventListener("click", () => {
+>   console.log("kliknuto");
+> });
+@ odeslani | formulář bez načtení stránky
+Data převede na objekt a pošle jako JSON.
+> const formular = document.querySelector("#formular");
+> formular.addEventListener("submit", async (event) => {
+>   event.preventDefault();
+>   const data = Object.fromEntries(new FormData(formular));
+>   const r = await fetch("/api/zpravy", {
+>     method: "POST",
+>     headers: { "Content-Type": "application/json" },
+>     body: JSON.stringify(data)
+>   });
+>   console.log(r.ok ? "odesláno" : "chyba " + r.status);
+> });
+@ seznam | vypsat data do stránky
+Text vkládá bezpečně přes textContent.
+> const data = ["První", "Druhý", "Třetí"];
+> const ul = document.querySelector("#seznam");
+> for (const text of data) {
+>   const li = document.createElement("li");
+>   li.textContent = text;
+>   ul.append(li);
+> }
+@ nacteni | stáhnout JSON a ošetřit chybu
+Volá se jako nacti("data.json").
+> async function nacti(url) {
+>   try {
+>     const r = await fetch(url);
+>     if (!r.ok) throw new Error("Server vrátil " + r.status);
+>     return await r.json();
+>   } catch (chyba) {
+>     console.error(chyba);
+>     return null;
+>   }
+> }
+@ motiv | přepínač tmavého vzhledu
+Volbu si prohlížeč zapamatuje.
+> const koren = document.documentElement;
+> koren.dataset.motiv = localStorage.getItem("motiv") ?? "svetly";
+> document.querySelector("#motiv").addEventListener("click", () => {
+>   koren.dataset.motiv = koren.dataset.motiv === "tmavy" ? "svetly" : "tmavy";
+>   localStorage.setItem("motiv", koren.dataset.motiv);
+> });
+
+= KalashScript
+@ menu | nabídka v cyklu
+Šipkami se vybírá, Esc nabídku ukončí.
+> while true {
+>     v = menu("Nabídka", ["Pozdrav", "Datum", "Konec"])
+>     if v == 0 { print("Ahoj") }
+>     if v == 1 { print(date()) }
+>     if v < 0 or v == 2 { break }
+> }
+@ soubory | projít soubory ve složce
+Vypíše jméno a velikost.
+> for f in files("*.*") {
+>     print(pad(f, 14), pad(size(f), -9))
+> }
+@ web | nový web jedním skriptem
+Vytvoří složku se stránkou a zveřejní ji.
+> jmeno = input("Název složky: ")
+> mkdir(jmeno)
+> write(jmeno + "/INDEX.HTM", "<!doctype html>\n<meta charset=\"utf-8\">\n<h1>Ahoj</h1>\n")
+> run("SERVE " + jmeno)
+@ data | stáhnout data z internetu
+Chybu sítě zachytí try.
+> try {
+>     d = json_parse(http_get("https://example.com/data.json"))
+>     print(d)
+> } catch chyba {
+>     print("nejde to:", chyba)
+> }

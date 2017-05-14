@@ -135,9 +135,10 @@ void ui_title(const char *title, const char *flag)
 void ui_header_get(char *title, char *flag) { strlcpy(title, h_title, sizeof h_title); strlcpy(flag, h_flag, sizeof h_flag); }
 
 /* ---- paticka ---- */
+int ui_bar;                                         /* 0 = dole */
 void ui_status(const char *status, u8 attr)
 {
-    int w = strlen(status) + 6, x = SCR_W - w, y = FOOT;
+    int w = strlen(status) + 6, x = SCR_W - w, y = ui_bar ? ui_bar : FOOT;
     static int last;                                /* uklidit po delsim predchozim stavu */
     if (last > w) v_fill(SCR_W - last, y, last - w, 1, ' ', 0x30);
     last = w;
@@ -152,13 +153,14 @@ void ui_status(const char *status, u8 attr)
 
 void ui_footer(const char *keys, const char *status, u8 attr)
 {
-    v_fill(0, FOOT, SCR_W, 1, ' ', 0x30);
+    int y = ui_bar ? ui_bar : FOOT;
+    v_fill(0, y, SCR_W, 1, ' ', 0x30);
     int x = 0;
     while (*keys) {
-        while (*keys && *keys != ' ') v_put(x++, FOOT, *keys++, 0x0F, BL_NONE);
+        while (*keys && *keys != ' ') v_put(x++, y, *keys++, 0x0F, BL_NONE);
         if (*keys) keys++;
-        while (*keys && *keys != '|') v_put(x++, FOOT, *keys++, 0x30, BL_NONE);
-        if (*keys) { keys++; v_put(x++, FOOT, ' ', 0x30, BL_NONE); }
+        while (*keys && *keys != '|') v_put(x++, y, *keys++, 0x30, BL_NONE);
+        if (*keys) { keys++; v_put(x++, y, ' ', 0x30, BL_NONE); }
     }
     if (status) ui_status(status, attr);
 }
@@ -192,6 +194,31 @@ bool ui_sleep(u32 t)
     return false;
 }
 
+/* ---- programy pres celou obrazovku ---- */
+static struct { int bar; void (*hook)(bool); bool keys; } around[8];
+static int nfull;
+
+void ui_full(Screen *s)
+{
+    v_save(s);
+    around[nfull].bar = ui_bar;
+    around[nfull].hook = key_wait_hook;
+    around[nfull++].keys = kbd_full;
+    ui_bar = 0;
+    key_wait_hook = NULL;
+    kbd_full = false;
+    ui_scroll_clear();
+}
+
+void ui_full_end(const Screen *s)
+{
+    ui_scroll_clear();
+    v_restore(s);
+    ui_bar = around[--nfull].bar;
+    key_wait_hook = around[nfull].hook;
+    kbd_full = around[nfull].keys;
+}
+
 /* ---- okna ---- */
 static Screen stack[6];
 static int depth;
@@ -212,6 +239,40 @@ void ui_frame(int x, int y, int w, int h, u8 a, const char *title, u8 ta, bool d
         int len = strlen(title), max = w - 6;
         snprintf(t, sizeof t, " %s ", len > max ? title + len - max : title);
         v_text(x + (w - (int)strlen(t)) / 2, y, t, ta, BL_NONE);
+    }
+}
+
+void ui_border(int x, int y, int w, int h, u8 a, bool blink)        /* okraj okna; aktivni blika */
+{
+    static const char g[] = "╔╗╚╝═║";
+    u8 b = blink ? BL_DIM : BL_NONE;
+    for (int i = 0; i < w; i++) {
+        v_put(x + i, y, i ? i < w - 1 ? g[4] : g[1] : g[0], a, b);
+        v_put(x + i, y + h - 1, i ? i < w - 1 ? g[4] : g[3] : g[2], a, b);
+    }
+    for (int j = 1; j < h - 1; j++) { v_put(x, y + j, g[5], a, b); v_put(x + w - 1, y + j, g[5], a, b); }
+}
+
+#define TAB_NAME 12
+static int tab_w(const char *s) { int n = strlen(s); return (n > TAB_NAME ? TAB_NAME : n) + 4; }
+
+void ui_tabs(int slot, int x, int y, int w, const char *const *names, int n, int cur, u8 attr, u8 on)
+{
+    int from = 0, sum = 0, end = x + w;
+    for (int i = 0; i <= cur; i++) sum += tab_w(names[i]);
+    while (from < cur && sum > w - 2) sum -= tab_w(names[from++]);      /* aktivni musi byt videt */
+    for (int i = 0; i < n; i++) if (i < from) ui_scroll(slot + i, 0, -1, TAB_NAME, "", attr);
+    if (from) v_put(x - 1, y, 0x11, attr, BL_NONE);
+    for (int i = from; i < n; i++) {
+        int tw = tab_w(names[i]);
+        u8 a = i == cur ? on : attr;
+        if (x + tw > end) { ui_scroll(slot + i, 0, -1, TAB_NAME, "", attr); v_put(end - 1, y, 0x10, attr, BL_NONE); continue; }
+        v_put(x, y, ' ', a, BL_NONE);
+        v_put(x + 1, y, '1' + i, a, BL_NONE);
+        v_put(x + 2, y, ' ', a, BL_NONE);
+        ui_scroll(slot + i, x + 3, y, tw - 4, names[i], a);             /* delsi nez 12 znaku roluje */
+        v_put(x + tw - 1, y, ' ', a, BL_NONE);
+        x += tw;
     }
 }
 
@@ -296,7 +357,7 @@ int ui_ask(const char *title, const char *msg, const char *buttons, bool warn)
 
 void ui_msg(const char *title, const char *msg, bool warn) { ui_ask(title, msg, "OK", warn); }
 
-static bool input(const char *title, const char *label, char *buf, int max, bool mask)
+static bool input(const char *title, const char *label, char *buf, int max, bool mask, bool empty)
 {
     int w = 60, h = 6, x = (SCR_W - w) / 2, y = (SCR_H - h) / 2, k;
     LineEd l;
@@ -313,11 +374,12 @@ static bool input(const char *title, const char *label, char *buf, int max, bool
         le_key(&l, k);
     } while (k != KEY_ENTER && k != KEY_ESC);
     ui_pop();
-    return k == KEY_ENTER && buf[0];
+    return k == KEY_ENTER && (empty || buf[0]);
 }
 
-bool ui_input(const char *t, const char *l, char *b, int max)    { return input(t, l, b, max, false); }
-bool ui_password(const char *t, const char *l, char *b, int max) { return input(t, l, b, max, true); }
+bool ui_input(const char *t, const char *l, char *b, int max)    { return input(t, l, b, max, false, false); }
+bool ui_input_any(const char *t, const char *l, char *b, int max) { return input(t, l, b, max, false, true); }
+bool ui_password(const char *t, const char *l, char *b, int max) { return input(t, l, b, max, true, false); }
 
 int ui_menu(const char *title, const char **items, int n, int sel)
 {

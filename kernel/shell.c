@@ -1,7 +1,6 @@
 /* Prikazovy radek ve stylu COMMAND.COM */
 #include "kernel.h"
 
-#define LINE 200
 #define MAXARG 16
 #define MAXF 2048
 #define CAPMAX (2 * 1024 * 1024)
@@ -69,7 +68,7 @@ static int expand(const char *arg, char *dir, bool with_dirs)
 static char ask(const char *q, const char *opts)
 {
     kerr("%s ", q);
-    v_put(term_x, term_y, '?', (term_base & 0xF0) | 0x0E, BL_HIDE);
+    v_put(term_left + term_x, term_y, '?', (term_base & 0xF0) | 0x0E, BL_HIDE);
     v_cursor_show(false);
     int k;
     do {
@@ -111,7 +110,7 @@ static void c_dir(Args *a)
             char b[16];
             snprintf(b, sizeof b, dir ? "[%s]" : "%s", f->name);
             kprintf("%-15s", b);
-            if (++col % (SCR_W / 16) == 0) kprintf("\n");
+            if (++col % (term_cols / 16) == 0) kprintf("\n");
         } else {
             char base[13];
             const char *ext = is_dots(f) ? NULL : strchr(f->name, '.');
@@ -122,7 +121,7 @@ static void c_dir(Args *a)
         }
     }
     term_color(term_base);
-    if (col % (SCR_W / 16)) kprintf("\n");
+    if (col % (term_cols / 16)) kprintf("\n");
     if (sw(a, 'B')) return;
     if (!n) kerr("Soubor nenalezen\n");
     kprintf("%9d soubor(ů) %15s bajtů\n%9d adresář(ů) %14s bajtů volných\n", nf, fmt_num(total, num),
@@ -300,7 +299,7 @@ static void copy_con(const char *to)
     int n = 0;
     kprintf("Pište text. Ctrl+Z nebo F6 = uložit, Ctrl+C = zrušit.\n");
     for (;;) {
-        int r = readline(line, LINE, RL_INPUT);
+        int r = readline(line, LINE);
         if (r == 0) { kprintf("Zrušeno\n"); return; }
         int len = strlen(line);
         if (n + len + 2 > CAPMAX) break;
@@ -486,7 +485,7 @@ static void c_rem(Args *a) { (void)a; }
 static void c_pause(Args *a)
 {
     (void)a;
-    int x = v_text(term_x, term_y, "Pokračujte stiskem libovolné klávesy", term_base, BL_NONE);
+    int x = v_text(term_left + term_x, term_y, "Pokračujte stiskem libovolné klávesy", term_base, BL_NONE);
     v_text(x + 1, term_y, "...", (term_base & 0xF0) | 0x0E, BL_HIDE);
     int k = getkey();
     if (k == CTRL('C')) kbd_break = true;
@@ -826,7 +825,7 @@ static void c_help(Args *a)
     }
     int n = 0;
     while (cmds[n].name) n++;
-    int cols = SCR_W >= 120 ? 3 : 2;                /* na male obrazovce po strankach */
+    int cols = term_cols >= 120 ? 3 : 2;                /* na male obrazovce po strankach */
     if (cols == 2) term_paging(true);
     for (int r = 0, half = (n + cols - 1) / cols; r < half; r++) {
         for (int i = r; i < n; i += half) {
@@ -1092,17 +1091,6 @@ static void run_clean(char *line)
     term_color(term_base);
 }
 
-void shell_run_here(const char *path)
-{
-    char line[PATHMAX + 4], rel[PATHMAX * 2];
-    fs_relpath(path, rel, sizeof rel);
-    shell_prompt();
-    kprintf("%s\n", rel);
-    snprintf(line, sizeof line, "C:%s", path);
-    run_clean(line);
-    if (term_x) term_putc('\n');
-}
-
 void shell_exec_line(char *line) { run_clean(line); }
 
 void shell_run_file(const char *path)
@@ -1112,12 +1100,11 @@ void shell_run_file(const char *path)
     char line[PATHMAX + 4];
     if (active) { ui_msg("Spustit", "Jiný skript už běží.", true); return; }
     active = true;
-    int x = term_x, y = term_y, top = term_top, bot = term_bot;
-    void (*hook)(bool) = key_wait_hook;
-    key_wait_hook = NULL;
-    v_save(&saved);
-    ui_scroll_clear();
-    term_window(1, SCR_H - 2);
+    TermCtx here, full = { 0, 1, 1, SCR_H - 2, 0, SCR_W, 0, NULL };
+    ui_full(&saved);
+    term_get(&here);
+    full.base = here.base;
+    term_set(&full);
     term_clear();
     snprintf(line, sizeof line, "C:%s", path);
     ui_title(line, " \x10 BĚŽÍ ");
@@ -1130,11 +1117,8 @@ void shell_run_file(const char *path)
     v_cursor_show(false);
     getkey();
     kbd_break = false;
-    term_window(top, bot);
-    term_x = x;
-    term_y = y;
-    key_wait_hook = hook;
-    v_restore(&saved);
+    term_set(&here);
+    ui_full_end(&saved);
     active = false;
 }
 
@@ -1181,47 +1165,87 @@ static bool complete(LineEd *l, bool restart)
     return true;
 }
 
-int readline(char *buf, int max, int mode)
+void line_open(Line *l)
 {
-    LineEd l;
-    int hp = hist_n, ret = -1;
+    if (term_x > term_cols - 24) term_putc('\n');
+    l->b[0] = 0;
+    le_init(&l->l, l->b, LINE);
+    l->hp = hist_n;
+    l->x = term_x;
+    l->tab = false;
+    l->open = true;
+}
+
+int line_edit(Line *ln, int mode)
+{
+    LineEd *l = &ln->l;
     bool shell = mode != RL_INPUT;
-    bool tab = false;
-    if (term_x > SCR_W - 24) term_putc('\n');
-    int x = term_x, w = SCR_W - x;
-    buf[0] = 0;
-    le_init(&l, buf, max);
+    int ret = -1;
+    if (!ln->open) line_open(ln);
     v_cursor_show(true);
     while (ret < 0) {
-        le_draw(&l, x, term_y, w, term_base);
+        le_draw(l, term_left + ln->x, term_y, term_cols - ln->x, term_base);
         int k = getkey();
         if (k == KEY_PGUP) k = term_history();
-        if (k == KEY_TAB && shell) { tab = complete(&l, !tab); continue; }
-        tab = false;
+        if (k == KEY_TAB && shell) { ln->tab = complete(l, !ln->tab); continue; }
+        ln->tab = false;
         if (k == KEY_ENTER) ret = 1;
         else if (k == CTRL('C')) ret = 0;
-        else if (mode == RL_PANE && k == KEY_F7) { le_set(&l, ""); ret = 4; }
-        else if (mode == RL_PANE && k == KEY_ESC && !l.len) ret = 3;
-        else if (k == KEY_ESC) le_set(&l, "");
-        else if (!shell) { if (k == CTRL('Z') || k == KEY_F6) ret = 2; else le_key(&l, k); }
-        else if (k == KEY_UP) { if (hp > 0 && hp > hist_n - HIST) le_set(&l, hist[--hp % HIST]); }
-        else if (k == KEY_DOWN) { if (hp < hist_n) le_set(&l, ++hp < hist_n ? hist[hp % HIST] : ""); }
-        else if (k == KEY_F3) { if (hist_n) le_set(&l, hist[(hist_n - 1) % HIST]); }
-        else if (k == KEY_F1) { le_set(&l, "HELP"); ret = 1; }
-        else if (k == KEY_F2) { le_set(&l, "KC"); ret = 1; }
-        else if (k == KEY_F4 && mode == RL_SHELL) { le_set(&l, "EDIT"); ret = 1; }
-        else if (k == KEY_F5) { le_set(&l, "SYSMON"); ret = 1; }
-        else le_key(&l, k);
+        else if (k == KEY_ESC && !l->len && mode == RL_PANE) ret = k;
+        else if (k == KEY_ESC) le_set(l, "");
+        else if (!shell) { if (k == CTRL('Z') || k == KEY_F6) ret = 2; else le_key(l, k); }
+        else if (k == KEY_UP) { if (ln->hp > 0 && ln->hp > hist_n - HIST) le_set(l, hist[--ln->hp % HIST]); }
+        else if (k == KEY_DOWN) { if (ln->hp < hist_n) le_set(l, ++ln->hp < hist_n ? hist[ln->hp % HIST] : ""); }
+        else if (k == KEY_F3) { if (hist_n) le_set(l, hist[(hist_n - 1) % HIST]); }
+        else if (k == KEY_F1) { le_set(l, "HELP"); ret = 1; }
+        else if (k == KEY_F2) { le_set(l, "KC"); ret = 1; }
+        else if (k == KEY_F4 && mode == RL_SHELL) { le_set(l, "EDIT"); ret = 1; }
+        else if (k == KEY_F5) { le_set(l, "SYSMON"); ret = 1; }
+        else if (!le_key(l, k) && k > 2) ret = k;   /* patri oknu okolo, radek zustane rozepsany */
     }
-    v_fill(x, term_y, w, 1, ' ', term_base);
-    term_puts(buf);
     if (ret > 2) { v_cursor_show(false); return ret; }
+    ln->open = false;
+    v_fill(term_left + ln->x, term_y, term_cols - ln->x, 1, ' ', term_base);
+    term_puts(l->b);
     if (ret != 1) term_puts(ret ? "^Z" : "^C");
     term_putc('\n');
-    v_cursor(term_x, term_y);
-    if (shell && ret == 1 && buf[0] && (!hist_n || strcmp(hist[(hist_n - 1) % HIST], buf)))
-        strlcpy(hist[hist_n++ % HIST], buf, LINE);
+    v_cursor(term_left + term_x, term_y);
+    if (shell && ret == 1 && l->b[0] && (!hist_n || strcmp(hist[(hist_n - 1) % HIST], l->b)))
+        strlcpy(hist[hist_n++ % HIST], l->b, LINE);
     return ret;
+}
+
+int readline(char *buf, int max)
+{
+    Line l = { .open = false };
+    int r = line_edit(&l, RL_INPUT);
+    strlcpy(buf, l.b, max);
+    return r;
+}
+
+/* v terminalu KalashScriptu: "DIR /W" je prikaz, "x = 5" a "date()" vyraz */
+bool shell_is_command(const char *s)
+{
+    int n = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (s[n] && !strchr(" \t/\\.\"=(+*<>!?%[,;:&|", s[n])) n++;
+    const char *p = s + n;
+    if (n && find_cmd(s, n)) {
+        if (*p == '.' && p[1] != '.' && p[1] != '\\') return false;      /* CD.. ano, mapa.klic ne */
+        while (*p == ' ') p++;
+        return !*p || !strchr("=(+*<!?%[", *p) || (*p == '*' && p[-1] == ' ') || (*p == '?' && !p[1]);
+    }
+    char path[PATHMAX];                             /* soubor .KS nebo .BAT */
+    for (n = 0; s[n] && s[n] != ' ' && n < PATHMAX - 5; n++) path[n] = s[n];
+    path[n] = 0;
+    Ent e;
+    if (is_runnable(path)) return fs_stat(path, &e) == E_OK;
+    if (!n || strchr(path, '(') || strchr(path, '"') || strchr(path, '=') || s[n]) return false;
+    for (int i = 0; i < 2; i++) {
+        strlcpy(path + n, i ? ".BAT" : ".KS", 5);
+        if (fs_stat(path, &e) == E_OK) return true;
+    }
+    return false;
 }
 
 void shell_prompt(void)
@@ -1233,36 +1257,53 @@ void shell_prompt(void)
     term_color(term_base);
 }
 
-static void screen_setup(void)
+/* ---- hlavni obrazovka: terminaly v zalozkach ---- */
+static TermSet mainset;
+
+static void main_state(int st)
 {
     char t[PATHMAX + 20];
+    if (st) { ui_status("PRACUJI", 0x4F); return; }
     snprintf(t, sizeof t, "%s  C:%s", auth_user, fs_cwd);
     ui_title(t, NULL);
-    ui_footer("F1 Pomoc|F2 Commander|F3 Poslední|F4 Editor|F5 Monitor|F12 CZ/US", "PŘIPRAVEN", 0x2F);
+    ui_footer(SCR_W < 100 ? "F1 Pomoc|F2 Commander|F4 Editor|F5 Monitor|Ctrl+T Terminál"
+                          : "F1 Pomoc|F2 Commander|F3 Poslední|F4 Editor|F5 Monitor|F12 CZ/US|Ctrl+T Nový terminál|Ctrl+Mezera Další",
+              "PŘIPRAVEN", 0x2F);
 }
 
 void shell_run(bool safe)
 {
-    char line[LINE];
     Args none = { 0 };
     Ent e;
+    TermSet *m = &mainset;
+    m->mode = RL_SHELL;
+    m->state = main_state;
+    m->slot = SC_TTABS;
+    terms_place(m, 0, 1, SCR_W, SCR_H - 2);
+    terms_new(m, NULL, false);
     term_clear();
-    screen_setup();
+    main_state(0);
     if (cfg.autoexec && fs_stat("\\AUTOEXEC.BAT", &e) == E_OK) run_batch("\\AUTOEXEC.BAT", &none);
     if (cfg.keyb) kbd_cz = cfg.keyb == 1;           /* volba v SETTINGS ma prednost */
     if (safe) kerr("Nouzový start: platí výchozí nastavení, AUTOEXEC.BAT se nespustil. Opravu udělejte v SETTINGS.\n");
     if (auth_notice[0]) kerr("%s\n", auth_notice);
     echo_on = true;
+    kbd_break = false;
+    terms_adopt(m);                                 /* vypis ze startu patri prvnimu terminalu */
     for (;;) {
-        if (kbd_break) kbd_flush();
-        kbd_break = false;
-        term_color(term_base);
-        screen_setup();
-        shell_prompt();
-        if (readline(line, LINE, RL_SHELL) != 1) continue;
-        kbd_break = false;
-        ui_status("PRACUJI", 0x4F);
-        exec(line);
-        term_paging(false);
+        bool tabs = m->n > 1;
+        terms_place(m, 0, 1 + tabs, SCR_W, SCR_H - 2 - tabs);
+        ui_scroll_clear();
+        if (tabs) {
+            v_fill(0, 1, SCR_W, 1, ' ', 0x17);
+            v_text(1, 1, "Tabs", 0x1E, BL_NONE);
+            terms_tabs(m, 7, 1, SCR_W - 8, 0x17, 0x70);
+        }
+        terms_draw(m);
+        int k = terms_step(m);
+        if (!k || terms_key(m, k)) continue;
+        if (k == CTRL('T')) terms_new_ask(m);
+        else if (k == CTRL('W') && m->n > 1) terms_close(m);
+        else if (k == CTRL('R')) terms_rename(m);
     }
 }

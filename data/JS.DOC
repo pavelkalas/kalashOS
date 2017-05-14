@@ -1,0 +1,347 @@
+= Základy
+@ const | const jmeno = hodnota;   let jmeno = hodnota;
+: const   nejde znovu přiřadit, používejte běžně
+: let     jde měnit
+Proměnné. Platí jen v bloku, kde vznikly. Staršímu var se vyhněte.
+> const cena = 250;
+> let pocet = 1;
+> pocet += 1;
+@ komentar | // řádek   /* blok */
+Poznámka, která se neprovede.
+> // spočítá celkovou cenu
+@ typy | string  number  boolean  null  undefined  object
+Typ zjistí typeof. Pole je také object, poznáte ho přes Array.isArray().
+> console.log(typeof "text", typeof 5, Array.isArray([1, 2]));
+@ sablona | `text ${výraz}`
+Text ve zpětných uvozovkách. Umí vložit hodnotu i zalomit řádek.
+> const jmeno = "Eva";
+> console.log(`Ahoj ${jmeno}, máš ${2 + 3} zpráv`);
+@ porovnani | ===   !==   <   >=   &&   ||   !
+Porovnávejte přes === a !==, protože == převádí typy.
+> if (vek >= 18 && jmeno !== "") {
+>   console.log("v pořádku");
+> }
+@ if | if (podmínka) { ... } else { ... }
+Neplatí: false, 0, "", null, undefined a NaN.
+> if (pocet === 0) {
+>   console.log("prázdné");
+> } else {
+>   console.log(pocet);
+> }
+@ podmineny | podmínka ? ano : ne
+Zkrácené if, které vrací hodnotu.
+> const text = pocet === 1 ? "kus" : "kusů";
+@ nullish | a ?? b   a?.b
+: ??   náhradní hodnota jen pro null a undefined
+: ?.   když vlevo nic není, vrátí undefined místo chyby
+Bezpečný přístup k hodnotám, které nemusí existovat.
+> const mesto = osoba?.adresa?.mesto ?? "neuvedeno";
+@ switch | switch (hodnota) { case x: ... break; }
+Výběr z více možností. Bez break se pokračuje do další větve.
+> switch (stav) {
+>   case "nova": barva = "modra"; break;
+>   case "hotova": barva = "zelena"; break;
+>   default: barva = "seda";
+> }
+@ for | for (let i = 0; i < n; i++) { ... }
+Cyklus s počítadlem. break ho ukončí, continue přejde na další kolo.
+> for (let i = 0; i < 5; i++) {
+>   console.log(i);
+> }
+@ for-of | for (const x of pole) { ... }
+Projde všechny prvky pole nebo znaky textu.
+> for (const mesto of ["Brno", "Praha"]) {
+>   console.log(mesto);
+> }
+@ while | while (podmínka) { ... }
+Opakuje, dokud podmínka platí.
+> while (fronta.length > 0) {
+>   zpracuj(fronta.shift());
+> }
+@ function | function jmeno(a, b = 1) { return ...; }
+: b = 1   výchozí hodnota parametru
+Funkce. Bez return vrátí undefined.
+> function soucet(a, b = 0) {
+>   return a + b;
+> }
+> console.log(soucet(2, 3));
+@ sipkova | (a, b) => výraz
+Krátký zápis funkce. S tělem ve složených závorkách je potřeba return.
+> const dvojnasobek = x => x * 2;
+> const pozdrav = (jmeno) => {
+>   return `Ahoj ${jmeno}`;
+> };
+@ try | try { ... } catch (chyba) { ... } finally { ... }
+Zachycení chyby. Vlastní chybu vyvolá throw new Error("text").
+> try {
+>   const data = JSON.parse(text);
+> } catch (chyba) {
+>   console.error("Neplatná data:", chyba.message);
+> }
+@ class | class Jmeno { constructor() { ... } }
+Předpis pro objekty se stejnými vlastnostmi a metodami.
+> class Kosik {
+>   constructor() { this.polozky = []; }
+>   pridej(zbozi) { this.polozky.push(zbozi); }
+>   get pocet() { return this.polozky.length; }
+> }
+> const kosik = new Kosik();
+@ import | import { a } from "./soubor.js"
+Moduly. Skript musí mít v HTML type="module".
+> export function secti(a, b) { return a + b; }
+> // v jiném souboru:
+> // import { secti } from "./secti.js";
+
+= Stránka (DOM)
+@ querySelector | document.querySelector("selektor")
+Najde první prvek podle selektoru CSS. Když není, vrátí null.
+> const tlacitko = document.querySelector("#ulozit");
+> const prvni = document.querySelector(".karta a");
+@ querySelectorAll | document.querySelectorAll("selektor")
+Najde všechny prvky, projdou se cyklem for-of nebo forEach.
+> for (const li of document.querySelectorAll("li")) {
+>   li.classList.add("polozka");
+> }
+@ getElementById | document.getElementById("id")
+Najde prvek podle id, bez znaku #.
+> const nadpis = document.getElementById("nadpis");
+@ textContent | prvek.textContent = "text"
+Čte nebo nastaví text prvku. Pro text od uživatele vždy tohle, ne innerHTML.
+> document.querySelector("h1").textContent = "Vítejte";
+@ innerHTML | prvek.innerHTML = "<b>html</b>"
+Nastaví obsah jako HTML. Nevkládejte text od uživatele, šlo by tak spustit cizí skript.
+> seznam.innerHTML = "<li>První</li><li>Druhý</li>";
+@ createElement | document.createElement("značka")
+Vytvoří prvek, do stránky ho přidá append.
+> const li = document.createElement("li");
+> li.textContent = "Nová položka";
+> document.querySelector("ul").append(li);
+@ append | prvek.append(a, b)   prepend   before   after
+Přidá prvky nebo text na konec, na začátek, před prvek a za něj.
+> document.body.append("Konec stránky");
+@ remove | prvek.remove()
+Odebere prvek ze stránky.
+> document.querySelector(".reklama")?.remove();
+@ classList | prvek.classList.add("x")   remove   toggle   contains
+: toggle     přidá, nebo odebere
+: contains   zjistí, jestli třídu má
+Práce s třídami. Vzhled pak řeší CSS.
+> document.body.classList.toggle("tmavy");
+@ style | prvek.style.vlastnost = "hodnota"
+Styl přímo na prvku. Názvy bez pomlček: backgroundColor.
+> prvek.style.backgroundColor = "gold";
+@ setAttribute | prvek.setAttribute("jméno", "hodnota")
+Nastaví atribut. Čte ho getAttribute, ruší removeAttribute.
+> obrazek.setAttribute("alt", "Popis obrázku");
+@ dataset | prvek.dataset.jmeno
+Hodnoty z atributů data-jmeno.
+> const id = radek.dataset.id;
+@ value | policko.value
+Obsah políčka formuláře, vždy text. U zaškrtávátka je stav v checked.
+> const kusy = Number(document.querySelector("#kusy").value);
+@ closest | prvek.closest("selektor")
+Nejbližší nadřazený prvek, který selektoru odpovídá.
+> const karta = tlacitko.closest(".karta");
+@ scrollIntoView | prvek.scrollIntoView({ behavior: "smooth" })
+Posune stránku k prvku.
+> document.querySelector("#kontakt").scrollIntoView({ behavior: "smooth" });
+
+= Události
+@ addEventListener | prvek.addEventListener("událost", funkce)
+: click, input, change, submit, keydown, focus, blur, scroll, load   běžné události
+: { once: true }   spustit jen jednou
+Spustí funkci, když událost nastane.
+> document.querySelector("#ulozit").addEventListener("click", () => {
+>   console.log("kliknuto");
+> });
+@ event | (event) => { ... }
+: event.target   prvek, na kterém událost vznikla
+: event.key      stisknutá klávesa
+Údaje o události, dostane je obslužná funkce.
+> document.addEventListener("keydown", (event) => {
+>   if (event.key === "Escape") zavri();
+> });
+@ preventDefault | event.preventDefault()
+Zruší běžné chování: odeslání formuláře nebo přechod na odkaz.
+> formular.addEventListener("submit", (event) => {
+>   event.preventDefault();
+>   const data = new FormData(formular);
+>   console.log(data.get("jmeno"));
+> });
+@ delegovani | jedna obsluha pro víc prvků
+Posluchač na rodiči funguje i pro prvky přidané později.
+> seznam.addEventListener("click", (event) => {
+>   const li = event.target.closest("li");
+>   if (li) li.classList.toggle("hotovo");
+> });
+@ DOMContentLoaded | document.addEventListener("DOMContentLoaded", funkce)
+Stránka je načtená. U skriptu s defer není potřeba.
+> document.addEventListener("DOMContentLoaded", () => {
+>   console.log("připraveno");
+> });
+
+= Texty a čísla
+@ length | text.length
+Počet znaků textu nebo prvků pole.
+> if (heslo.length < 8) console.log("Krátké heslo");
+@ trim | text.trim()
+Odstraní mezery na začátku a na konci.
+> const jmeno = policko.value.trim();
+@ toUpperCase | text.toUpperCase()   toLowerCase()
+Převod na velká a malá písmena.
+> console.log("ahoj".toUpperCase());
+@ includes | text.includes("část")   pole.includes(x)
+Zjistí, jestli text nebo pole hodnotu obsahuje. Další: startsWith, endsWith, indexOf.
+> if (email.includes("@")) console.log("ok");
+@ slice | text.slice(od, do)
+: do   nepovinné, znak na této pozici už nepatří do výsledku
+Část textu nebo pole. Záporné číslo počítá od konce.
+> console.log("KalashOS".slice(0, 6), "KalashOS".slice(-2));
+@ split | text.split(",")   pole.join(", ")
+Rozdělí text na pole a pole zase spojí.
+> const slova = "jedna,dva".split(",");
+> console.log(slova.join(" a "));
+@ replace | text.replace(co, čím)   replaceAll
+Nahradí první, nebo všechny výskyty.
+> const cista = "1 250 Kč".replaceAll(" ", "");
+@ padStart | text.padStart(délka, "0")
+Doplní text zleva na danou délku.
+> const cas = String(5).padStart(2, "0") + ":00";
+@ Number | Number(text)   parseInt(text, 10)
+Převod textu na číslo. Když nejde, vrátí NaN, které pozná Number.isNaN().
+> const n = Number("42");
+> if (Number.isNaN(n)) console.log("není číslo");
+@ toFixed | cislo.toFixed(2)
+Text s daným počtem desetinných míst.
+> console.log((1 / 3).toFixed(2));
+@ toLocaleString | cislo.toLocaleString("cs")
+Číslo nebo datum podle zvyklostí jazyka.
+> console.log((1234567).toLocaleString("cs"));
+@ Math | Math.round()  floor()  ceil()  min()  max()  random()
+Zaokrouhlení, nejmenší a největší hodnota, náhodné číslo od 0 do 1.
+> const kostka = Math.floor(Math.random() * 6) + 1;
+@ Date | new Date()
+Datum a čas. getMonth() začíná od nuly.
+> const dnes = new Date();
+> console.log(dnes.toLocaleDateString("cs"), dnes.getFullYear());
+
+= Pole a objekty
+@ pole | const p = [1, 2, 3];   p[0]   p.at(-1)
+Seznam hodnot, první má index 0.
+> const mesta = ["Brno", "Praha"];
+> console.log(mesta[0], mesta.at(-1), mesta.length);
+@ push | pole.push(x)   pop()   unshift(x)   shift()
+Přidá a odebere prvek na konci, unshift a shift na začátku.
+> const ukoly = [];
+> ukoly.push("nakoupit");
+@ map | pole.map(x => ...)
+Nové pole, kde je každý prvek přepočítaný.
+> const ceny = [100, 200].map(c => c * 1.21);
+@ filter | pole.filter(x => podmínka)
+Nové pole jen s prvky, pro které podmínka platí.
+> const drahe = zbozi.filter(z => z.cena > 1000);
+@ find | pole.find(x => podmínka)
+První vyhovující prvek, nebo undefined. Jeho pořadí vrací findIndex.
+> const eva = lide.find(o => o.jmeno === "Eva");
+@ reduce | pole.reduce((součet, x) => ..., začátek)
+Z celého pole udělá jednu hodnotu.
+> const celkem = [10, 20, 30].reduce((s, x) => s + x, 0);
+@ sort | pole.sort((a, b) => a - b)
+Seřadí přímo dané pole. Bez funkce řadí jako text. České texty: a.localeCompare(b, "cs").
+> const cisla = [10, 2, 33].sort((a, b) => a - b);
+> jmena.sort((a, b) => a.localeCompare(b, "cs"));
+@ forEach | pole.forEach(x => { ... })
+Provede funkci pro každý prvek, nic nevrací.
+> ["a", "b"].forEach((x, i) => console.log(i, x));
+@ some | pole.some(podmínka)   pole.every(podmínka)
+Platí podmínka aspoň pro jeden prvek, nebo pro všechny?
+> const hotovo = ukoly.every(u => u.hotovo);
+@ objekt | const o = { klic: hodnota };   o.klic
+Hodnoty uložené pod jmény.
+> const osoba = { jmeno: "Eva", vek: 30 };
+> osoba.vek += 1;
+> console.log(osoba.jmeno, osoba["vek"]);
+@ destrukce | const { a, b } = objekt;   const [x, y] = pole;
+Vybalí hodnoty do proměnných.
+> const { jmeno, vek } = { jmeno: "Eva", vek: 30 };
+> const [prvni, druhy] = [1, 2];
+@ spread | [...pole, x]   { ...objekt, a: 1 }
+Kopie s přidanými nebo změněnými hodnotami.
+> const vic = [...cisla, 4];
+> const starsi = { ...osoba, vek: 31 };
+@ Object | Object.keys(o)   Object.values(o)   Object.entries(o)
+Klíče, hodnoty nebo dvojice z objektu jako pole.
+> for (const [klic, hodnota] of Object.entries(osoba)) {
+>   console.log(klic, hodnota);
+> }
+@ Map | new Map()   new Set()
+: Map   dvojice s libovolným klíčem: set, get, has
+: Set   seznam bez opakování
+Kolekce pro rychlé hledání.
+> const bezOpakovani = [...new Set([1, 1, 2])];
+
+= Síť, čas a ukládání
+@ fetch | await fetch(url, { method, headers, body })
+: r.ok       server odpověděl v pořádku
+: r.json()   tělo jako data
+: r.text()   tělo jako text
+Stáhne data. Uvnitř async funkce nebo modulu.
+> async function nacti() {
+>   const r = await fetch("data.json");
+>   if (!r.ok) throw new Error("Chyba " + r.status);
+>   return r.json();
+> }
+@ fetch-post | fetch(url, { method: "POST", ... })
+Odeslání dat ve formátu JSON.
+> await fetch("/api/ukoly", {
+>   method: "POST",
+>   headers: { "Content-Type": "application/json" },
+>   body: JSON.stringify({ text: "nakoupit" })
+> });
+@ async | async function f() { await ... }
+await počká na výsledek, stránka mezitím nezamrzne. Chyby zachytí try a catch.
+> async function start() {
+>   try {
+>     const data = await nacti();
+>     console.log(data);
+>   } catch (e) {
+>     console.error(e);
+>   }
+> }
+@ Promise | Promise.all([a, b])
+Počká na víc věcí najednou.
+> const [lide, mesta] = await Promise.all([
+>   fetch("lide.json").then(r => r.json()),
+>   fetch("mesta.json").then(r => r.json())
+> ]);
+@ JSON | JSON.stringify(hodnota)   JSON.parse(text)
+Převod dat na text a zpět.
+> const text = JSON.stringify({ a: 1 }, null, 2);
+> const data = JSON.parse(text);
+@ localStorage | localStorage.setItem("klíč", "text")   getItem   removeItem
+Uloží text v prohlížeči i po zavření. Objekty převeďte přes JSON. Nepatří sem hesla.
+> localStorage.setItem("motiv", "tmavy");
+> const motiv = localStorage.getItem("motiv") ?? "svetly";
+@ setTimeout | setTimeout(funkce, ms)   clearTimeout(id)
+Spustí funkci jednou po uplynutí času.
+> setTimeout(() => console.log("po vteřině"), 1000);
+@ setInterval | setInterval(funkce, ms)   clearInterval(id)
+Spouští funkci opakovaně.
+> const id = setInterval(() => console.log("tik"), 1000);
+> setTimeout(() => clearInterval(id), 5000);
+@ requestAnimationFrame | requestAnimationFrame(funkce)
+Zavolá funkci před dalším překreslením. Pro plynulé animace.
+> function krok() {
+>   x += 1;
+>   prvek.style.transform = `translateX(${x}px)`;
+>   if (x < 200) requestAnimationFrame(krok);
+> }
+@ location | location.href   location.reload()   history.back()
+Adresa stránky, načtení znovu a krok zpět. Parametry z adresy čte URLSearchParams.
+> const id = new URLSearchParams(location.search).get("id");
+@ console | console.log()   error()   table()
+Výpis do nástrojů prohlížeče, otevře je F12.
+> console.table([{ jmeno: "Eva", vek: 30 }]);
+@ alert | alert("text")   confirm("text")   prompt("text")
+Jednoduchá okna prohlížeče. confirm vrací true nebo false, prompt text nebo null.
+> if (confirm("Opravdu smazat?")) smaz();

@@ -1,11 +1,12 @@
-/* Navod ke KalashScriptu v prave polovine editoru (F6).
+/* Dokumentace v panelu editoru: KalashScript je tady, HTML, CSS, JavaScript a sablony
+ * v balicku dat (data/ *.DOC, format popisuje load()).
  * Tabulku cte i tools/test.py: overi, ze jsou popsane vsechny funkce,
  * a kazdy priklad spusti. Priklady proto musi fungovat samy o sobe. */
-#include "kernel.h"
+#include "edit.h"
 
-typedef struct { const char *group, *name, *syntax, *params, *desc, *example; } Doc;
+typedef struct { const char *group, *name, *syntax, *params, *desc, *example; } Entry;
 
-static const Doc docs[] = {
+static const Entry docs[] = {
 /* DOCS */
 { "Základy jazyka", "promenne", "jmeno = hodnota", "",
   "Proměnná vznikne prvním přiřazením. Hodnota je celé číslo, text, pole, mapa nebo null. Zkrácené zápisy: += -= *= /= %=. Pomocí let vznikne ve funkci vždy místní proměnná.",
@@ -312,28 +313,100 @@ static const Doc docs[] = {
 };
 #define NDOC ((int)(sizeof docs / sizeof *docs))
 
-static int  sel, top, scroll;                       /* vybrana polozka, posun seznamu, posun popisu */
+static const struct { const char *title, *file; int lang; } books[NBOOK] = {
+    { "KalashScript Docs", NULL, L_KS }, { "HTML Docs", "HTML.DOC", L_HTML }, { "CSS Docs", "CSS.DOC", L_CSS },
+    { "JS Docs", "JS.DOC", L_JS }, { "Šablony", "SABLONY.DOC", L_HTML },
+};
+#define MAXENT 128
+static Entry web[NBOOK][MAXENT];
+static int  nweb[NBOOK];                            /* -1 = balicek dat chybi */
+static struct { int sel, top, scroll; } at[NBOOK];  /* vybrane heslo, posun seznamu a popisu */
+static int  book;
+#define sel    at[book].sel
+#define top    at[book].top
+#define scroll at[book].scroll
 static bool overflow;
 static int  page_rows = 8;                          /* radku seznamu */
+
+/* "= skupina", "@ nazev | syntaxe", ": parametr", "> radek prikladu", ostatni je popis.
+ * Casti se skladaji primo v nactenem textu: vysledek je vzdy kratsi nez zdroj. */
+static void load(int b)
+{
+    char *r = pack_get(books[b].file, NULL), *w = r;
+    const char *group = "";
+    Entry *e = NULL;
+    char part = 0;
+    nweb[b] = -1;
+    if (!r) return;
+    nweb[b] = 0;
+    while (*r) {
+        char c = *r;
+        char kind = (c == '=' || c == '@' || c == ':' || c == '>') && (r[1] == ' ' || r[1] == '\n') ? c : '.';
+        if (c == '\n') { r++; continue; }
+        if (kind != part || kind == '=' || kind == '@') {       /* nova cast: ukoncit predchozi */
+            if (part) *w++ = 0;
+            if (kind == '=') group = w;
+            else if (kind == '@') {
+                if (nweb[b] == MAXENT) break;
+                e = &web[b][nweb[b]++];
+                *e = (Entry){ group, w, "", "", "", "" };
+            } else if (e && kind == ':') e->params = w;
+            else if (e && kind == '>') e->example = w;
+            else if (e) e->desc = w;
+        } else if (kind == '.') *w++ = ' ';
+        else if (kind == ':') *w++ = '\n';
+        part = kind;
+        if (kind != '.') r += r[1] == ' ' ? 2 : 1;
+        while (*r && *r != '\n') {
+            if (kind == '@' && !e->syntax[0] && r[0] == ' ' && r[1] == '|') { *w++ = 0; r += 3; e->syntax = w; }
+            else *w++ = *r++;
+        }
+        if (*r) r++;
+        if (kind == '>') *w++ = '\n';
+    }
+    *w = 0;
+}
 
 static int count(void)
 {
     static int n;
     const char *a, *b, *c;
+    if (book != BOOK_KS) { if (!nweb[book]) load(book); return nweb[book] > 0 ? nweb[book] : 0; }
     if (!n) for (n = NDOC; shell_cmd_info(n - NDOC, &a, &b, &c); n++) { }
     return n;
 }
 
-/* za tabulkou pokracuji prikazy terminalu primo ze shellu */
-static Doc get(int i)
+/* za tabulkou KalashScriptu pokracuji prikazy terminalu primo ze shellu */
+static Entry get(int i)
 {
     static char ex[48];
+    if (book != BOOK_KS) return web[book][i];
     if (i < NDOC) return docs[i];
-    Doc d = { "Příkazy terminálu", "", "", "", "", ex };
+    Entry d = { "Příkazy terminálu", "", "", "", "", ex };
     shell_cmd_info(i - NDOC, &d.name, &d.syntax, &d.desc);
     d.params = "[ ] = nepovinná část,  | = jedna z možností";
     snprintf(ex, sizeof ex, "run(\"%s\")\n", d.name);
     return d;
+}
+
+void doc_open(int b) { book = b; }
+int  doc_book(void) { return book; }
+const char *doc_title(void) { return books[book].title; }
+
+const char *doc_name(int b, int i)
+{
+    int old = book;
+    book = b;
+    const char *r = i < count() ? get(i).name : NULL;
+    book = old;
+    return r;
+}
+
+int doc_lang(void)
+{
+    if (book != BOOK_SNIP) return books[book].lang;
+    const char *g = count() ? get(sel).group : "";
+    return !strcmp(g, "CSS") ? L_CSS : !strcmp(g, "JavaScript") ? L_JS : !strcmp(g, "KalashScript") ? L_KS : L_HTML;
 }
 
 void script_list(void)
@@ -348,30 +421,41 @@ void script_list(void)
             kprintf("%-14s", g);
             term_color(term_base);
         }
-        if (term_x + (int)strlen(docs[i].name) + 1 >= SCR_W) kprintf("\n%-14s", "");
+        if (term_x + (int)strlen(docs[i].name) + 1 >= term_cols) kprintf("\n%-14s", "");
         kprintf("%s ", docs[i].name);
     }
     term_putc('\n');
 }
 
-static bool wordch(u8 c) { return isdig(c) || c == '_' || toup(c) != tolow(c); }
-
-void doc_find(const char *word, int len)
+bool doc_find(const char *word, int len)
 {
     for (int i = 0; len && i < count(); i++) {
-        Doc d = get(i);
+        Entry d = get(i);
         if ((int)strlen(d.name) != len) continue;
-        int k = 0;                                  /* prikazy terminalu bez ohledu na velikost */
-        while (k < len && (i < NDOC ? d.name[k] == word[k] : toup(word[k]) == (u8)d.name[k])) k++;
-        if (k == len) { sel = i; scroll = 0; return; }
+        int k = 0;                                  /* prikazy terminalu a HTML bez ohledu na velikost */
+        while (k < len && (book == BOOK_KS && i < NDOC ? d.name[k] == word[k] : tolow(word[k]) == tolow(d.name[k]))) k++;
+        if (k == len) { sel = i; scroll = 0; return true; }
     }
+    if (book == BOOK_KS) return false;
+    for (int i = 0; len > 1 && i < count(); i++)    /* slovo uvnitr zapisu, napr. "gap" u mrizky */
+        for (const char *p = get(i).syntax, *s = p; *p; p++) {
+            int k = 0;
+            while (k < len && tolow(p[k]) == tolow(word[k])) k++;
+            if (k == len && !wordch(p[k]) && p[k] != '-' && (p == s || (!wordch(p[-1]) && p[-1] != '-'))) { sel = i; scroll = 0; return true; }
+        }
+    return false;
 }
 
-const char *doc_example(bool script) { return script || sel < NDOC ? get(sel).example : get(sel).name; }
+const char *doc_example(bool script)
+{
+    if (!count()) return "";
+    return book != BOOK_KS || script || sel < NDOC ? get(sel).example : get(sel).name;
+}
 
 bool doc_key(int k)
 {
     int n = count(), page = page_rows - 1, old = sel;
+    if (!n) return false;
     switch (k) {
     case KEY_UP:   if (sel) sel--; break;
     case KEY_DOWN: if (sel + 1 < n) sel++; break;
@@ -452,11 +536,13 @@ static void add_params(const char *s, int w)
     }
 }
 
-void doc_draw(int x, int w, int rows, bool focus, bool script)
+void doc_draw(int x, int y, int w, int rows, bool focus)        /* vnitrek panelu */
 {
-    int lh = rows / 3, n = count(), line = 0, sel_line = 0, total = 0;
-    u8 fr = focus ? 0x0F : 0x08;
+    int lh = rows / 3, n = count(), line = 0, sel_line = 0, total = 0, nw = book == BOOK_KS ? 12 : 16;
     const char *g = "";
+    v_fill(x, y, w, rows, ' ', 0x07);
+    if (!n) { v_text(x + 1, y + 1, "Data nejsou na disku. Spusťte znovu make.", 0x0C, BL_NONE); return; }
+    if (SCR_W < 100) nw -= 2;
     for (int i = 0; i < n; i++) {                   /* seznam ma navic radky s nazvy skupin */
         const char *gi = get(i).group;
         if (strcmp(g, gi)) { g = gi; total++; }
@@ -467,45 +553,50 @@ void doc_draw(int x, int w, int rows, bool focus, bool script)
     if (sel_line - 1 < top) top = sel_line - 1;     /* at je videt i nadpis skupiny */
     if (sel_line >= top + lh) top = sel_line - lh + 1;
 
-    v_fill(x, 1, w, rows, ' ', 0x07);
-    ui_frame(x, 1, w, rows, fr, "KalashScript - návod", focus ? 0x30 : 0x07, true);
     g = "";
     for (int i = 0; i < n; i++) {
-        Doc d = get(i);
+        Entry d = get(i);
         if (strcmp(g, d.group)) {
             g = d.group;
-            if (line >= top && line < top + lh) v_text(x + 2, 2 + line - top, g, 0x0E, BL_NONE);
+            if (line >= top && line < top + lh) v_text(x + 1, y + line - top, g, 0x0E, BL_NONE);
             line++;
         }
         if (line >= top && line < top + lh) {
-            int y = 2 + line - top;
+            int r = y + line - top;
             u8 a = i != sel ? 0x07 : focus ? 0x30 : 0x70;
-            v_fill(x + 1, y, w - 2, 1, ' ', a);
-            v_text(x + 4, y, d.name, i == sel ? a : 0x0B, BL_NONE);
-            for (int k = 0; d.syntax[k] && x + 16 + k < x + w - 2; k++) v_put(x + 16 + k, y, d.syntax[k], i == sel ? a : 0x08, BL_NONE);
-            if (i == sel && focus) v_put(x + 2, y, 0x10, a, BL_HIDE);
+            v_fill(x, r, w, 1, ' ', a);
+            for (int k = 0; d.name[k] && k < nw - 1; k++) v_put(x + 3 + k, r, d.name[k], i == sel ? a : 0x0B, BL_NONE);
+            for (int k = 0; d.syntax[k] && x + 3 + nw + k < x + w - 1; k++) v_put(x + 3 + nw + k, r, d.syntax[k], i == sel ? a : 0x08, BL_NONE);
+            if (i == sel && focus) v_put(x + 1, r, 0x10, a, BL_HIDE);
         }
         line++;
     }
 
-    Doc d = get(sel);
-    int y0 = 3 + lh, dh = rows - lh - 3;            /* oddelovac je na y0 - 1 */
-    for (int i = 1; i < w - 1; i++) v_put(x + i, y0 - 1, '─', fr, BL_NONE);
+    Entry d = get(sel);
+    int y0 = y + lh + 1, dh = rows - lh - 1;        /* oddelovac je na y0 - 1 */
+    v_fill(x, y0 - 1, w, 1, '─', 0x08);
     nln = 0;
     add(d.syntax, strlen(d.syntax), 0x0F, false);
-    if (d.params[0]) { add("Parametry:", 10, 0x0E, false); add_params(d.params, w - 4); }
-    add_wrapped(d.desc, w - 4, 0x07);
-    add("Příklad:", 8, 0x0E, false);
-    add_lines(doc_example(script), 0x07, true);
+    if (d.params[0]) { add("Parametry:", 10, 0x0E, false); add_params(d.params, w - 2); }
+    add_wrapped(d.desc, w - 2, 0x07);
+    int first = nln + 1;
+    if (d.example[0]) { add("Příklad:", 8, 0x0E, false); add_lines(doc_example(true), 0x07, true); }
     overflow = nln - scroll > dh;
     if (scroll > nln - dh) scroll = nln > dh ? nln - dh : 0;
-    for (int r = 0; r < dh; r++) {
-        int i = r + scroll;
-        const char *s = i < nln ? ln[i].s : "";
-        int len = strlen(s);
-        ui_scroll(SC_LINES + r, x + 2, y0 + r, w - 4, s, i < nln ? ln[i].attr : 0x07);  /* dlouhe roluje */
-        if (i < nln && ln[i].code && len <= w - 4)
-            for (int k = 0; k < len; k++) v_put(x + 2 + k, y0 + r, s[k], code_color(s, len, k) & 0x0F, BL_NONE);
+    Lx s = { .lang = doc_lang() };
+    if (s.lang == L_CSS && doc_example(true)[0] && !strchr(doc_example(true), '{')) s.depth = 1;     /* jen deklarace */
+    for (int i = 0; i < nln; i++) {
+        int r = i - scroll, len = strlen(ln[i].s);
+        bool show = r >= 0 && r < dh;
+        if (show) ui_scroll(SC_LINES + r, x + 1, y0 + r, w - 2, ln[i].s, ln[i].attr);       /* dlouhe roluje */
+        if (i < first) continue;
+        ln[i].s[len] = '\n';
+        for (int p = 0, e, kind; p <= len; p = e) {
+            e = lx_next(&s, ln[i].s, len + 1, p, &kind);
+            if (show && len <= w - 2) for (int k = p; k < e && k < len; k++) v_put(x + 1 + k, y0 + r, ln[i].s[k], lx_color(kind) & 0x0F, BL_NONE);
+        }
+        ln[i].s[len] = 0;
     }
-    if (overflow || scroll) v_text(x + w - 20, 1 + rows - 1, " Ctrl+\x18\x19 posun ", 0x0E, overflow ? BL_HIDE : BL_NONE);
+    for (int r = nln - scroll; r < dh; r++) if (r >= 0) ui_scroll(SC_LINES + r, x + 1, y0 + r, w - 2, "", 0x07);
+    if (overflow || scroll) v_text(x + w - 16, y0 - 1, " Ctrl+\x18\x19 posun ", 0x0E, overflow ? BL_HIDE : BL_NONE);
 }

@@ -1,0 +1,166 @@
+# Slova pro CSS. "vlastnost: hodnoty" nabídne hodnoty za dvojtečkou, řádek bez dvojtečky jsou obecná slova.
+!important @media @import @font-face @keyframes @supports @container @layer
+color: inherit currentColor transparent white black
+background: none transparent linear-gradient( radial-gradient( url( white black
+background-color: transparent white black inherit currentColor
+background-image: none url( linear-gradient( radial-gradient(
+background-size: cover contain auto
+background-position: center top bottom left right
+background-repeat: no-repeat repeat repeat-x repeat-y
+background-attachment: scroll fixed local
+background-clip: border-box padding-box content-box text
+display: flex grid block inline inline-block inline-flex inline-grid none contents table
+flex: 1 none auto
+flex-direction: row column row-reverse column-reverse
+flex-wrap: wrap nowrap wrap-reverse
+flex-flow: row column wrap nowrap
+flex-grow: 0 1
+flex-shrink: 0 1
+flex-basis: auto 0 100%
+justify-content: center space-between flex-start flex-end space-around space-evenly start end
+justify-items: center start end stretch
+justify-self: center start end stretch auto
+align-items: center flex-start flex-end stretch baseline start end
+align-content: center flex-start flex-end stretch space-between space-around
+align-self: center flex-start flex-end stretch baseline auto
+place-items: center start end stretch
+place-content: center start end space-between
+place-self: center start end stretch
+gap: 8px 12px 16px 24px 1rem
+row-gap: 8px 16px 1rem
+column-gap: 8px 16px 1rem
+order: 0 1 -1
+grid: none auto-flow
+grid-template: none
+grid-template-columns: repeat( 1fr minmax( auto none
+grid-template-rows: auto repeat( 1fr minmax( none
+grid-template-areas: none
+grid-area: auto
+grid-column: span 1 auto
+grid-row: span 1 auto
+grid-auto-flow: row column dense
+grid-auto-rows: auto minmax( 1fr
+grid-auto-columns: auto minmax( 1fr
+position: relative absolute fixed sticky static
+top: 0 auto 50%
+right: 0 auto
+bottom: 0 auto
+left: 0 auto 50%
+inset: 0 auto
+z-index: 1 10 100 auto -1
+float: left right none
+clear: both left right none
+overflow: hidden auto scroll visible clip
+overflow-x: auto hidden scroll visible
+overflow-y: auto hidden scroll visible
+overflow-wrap: break-word anywhere normal
+width: 100% auto fit-content max-content min-content calc( 100vw
+height: 100% auto 100vh fit-content calc(
+min-width: 0 100% fit-content
+min-height: 100vh 0 100%
+max-width: 100% none 1100px 65ch
+max-height: 100% none 100vh
+aspect-ratio: 16/9 1 4/3 auto
+box-sizing: border-box content-box
+margin: 0 auto
+margin-top: 0 auto
+margin-right: 0 auto
+margin-bottom: 0 auto
+margin-left: 0 auto
+margin-inline: auto 0
+margin-block: 0 auto
+padding: 0 8px 16px 24px 1rem
+padding-top: 0
+padding-right: 0
+padding-bottom: 0
+padding-left: 0
+padding-inline: 0 16px
+padding-block: 0 16px
+border: 1px solid none 0 dashed dotted
+border-top: 1px solid none 0
+border-right: 1px solid none 0
+border-bottom: 1px solid none 0
+border-left: 1px solid none 0
+border-color: transparent currentColor
+border-style: solid dashed dotted double none
+border-width: 1px 2px 0
+border-radius: 4px 8px 12px 50% 999px
+border-collapse: collapse separate
+border-spacing: 0
+outline: none 2px solid
+outline-offset: 2px
+box-shadow: none inset 0
+font: inherit
+font-family: system-ui sans-serif serif monospace inherit Arial Georgia
+font-size: 1rem 16px clamp( inherit smaller larger
+font-weight: bold normal 400 500 600 700 800
+font-style: italic normal
+font-display: swap block fallback optional
+font-variant-numeric: tabular-nums normal
+line-height: 1.5 1.2 1.6 1 normal
+letter-spacing: normal .05em -.02em
+word-spacing: normal
+text-align: center left right justify start end
+text-decoration: none underline line-through
+text-transform: uppercase lowercase capitalize none
+text-overflow: ellipsis clip
+text-shadow: none
+text-indent: 0
+text-wrap: balance pretty nowrap wrap
+white-space: nowrap normal pre pre-wrap pre-line
+word-break: break-word break-all normal
+hyphens: auto manual none
+vertical-align: middle top bottom baseline
+list-style: none disc decimal square
+list-style-type: none disc decimal square
+content: "" none attr( counter(
+cursor: pointer default not-allowed grab text move wait
+pointer-events: none auto
+user-select: none auto text all
+opacity: 0 1 .5
+visibility: hidden visible
+transform: translate( translateX( translateY( scale( rotate( none
+transform-origin: center top left
+transition: all .2s ease none
+transition-duration: .2s .3s
+transition-property: all transform opacity
+transition-timing-function: ease linear ease-in-out ease-in ease-out
+transition-delay: 0s
+animation: infinite linear ease alternate forwards none
+animation-name: none
+animation-duration: 1s
+animation-delay: 0s
+animation-iteration-count: infinite 1
+animation-timing-function: ease linear ease-in-out
+animation-direction: normal alternate reverse
+animation-fill-mode: forwards both none
+animation-play-state: running paused
+filter: blur( brightness( grayscale( drop-shadow( none
+backdrop-filter: blur( none
+mix-blend-mode: multiply screen overlay normal
+object-fit: cover contain fill none
+object-position: center top bottom
+scroll-behavior: smooth auto
+scroll-margin-top: 80px
+scroll-snap-type: x y mandatory proximity
+scroll-snap-align: start center end
+appearance: none auto
+accent-color: auto
+caret-color: auto
+color-scheme: light dark
+resize: none vertical horizontal both
+src: url( local(
+fill: currentColor none
+stroke: currentColor none
+stroke-width: 1 2
+table-layout: fixed auto
+caption-side: top bottom
+clip-path: circle( polygon( inset( none
+columns: 2 3 auto
+container-type: inline-size size normal
+will-change: transform opacity auto
+isolation: isolate auto
+direction: ltr rtl
+writing-mode: horizontal-tb vertical-rl
+unicode-range: U+0000-00FF
+mask: none url(

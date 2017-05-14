@@ -137,7 +137,7 @@ static void flush(int i)
     u16 c = cell[i];
     if (phase && blinkm[i]) {
         u8 a = c >> 8;
-        a = blinkm[i] == BL_HIDE ? (a & 0xF0) | a >> 4 : (u8)(a << 4 | a >> 4);
+        a = blinkm[i] == BL_DIM ? a ^ 0x08 : blinkm[i] == BL_HIDE ? (a & 0xF0) | a >> 4 : (u8)(a << 4 | a >> 4);
         c = a << 8 | (c & 0xFF);
     }
     if (shown[i] == c) return;
@@ -170,6 +170,16 @@ void v_attr(int x, int y, int w, u8 attr)
 {
     for (int i = 0; i < w; i++)
         if (x + i < SCR_W && y < SCR_H) v_put(x + i, y, cell[y * SCR_W + x + i], attr, BL_NONE);
+}
+
+void v_read(int x, int y, int w, int h, u16 *to)
+{
+    for (int j = 0; j < h; j++) memcpy(to + j * w, &cell[(y + j) * SCR_W + x], w * 2);
+}
+
+void v_write(int x, int y, int w, int h, const u16 *from)
+{
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) v_put(x + i, y + j, from[j * w + i], from[j * w + i] >> 8, BL_NONE);
 }
 
 static void crtc(u8 reg, u8 v) { outb(0x3D4, reg); outb(0x3D5, v); }
@@ -241,18 +251,16 @@ void v_init(int w, int h)                   /* lze volat i opakovane s jinym roz
     ready = true;
     cur_x = cur_y = old = 0;
     gfx_init(w, h);
-    term_window(1, scr_h - 2);
+    term_window(0, 1, scr_w, scr_h - 2);
     for (int i = 0; i < N; i++) shown[i] = 0xFFFF;
     v_fill(0, 0, SCR_W, SCR_H, ' ', 0x07);
     v_cursor_show(false);
 }
 
 /* ---- terminal (radky TERM_TOP..TERM_BOT) ---- */
-#define SB_LINES 500
-static u16 sback[SB_LINES][MAX_W];          /* kruhova historie odrolovanych radku */
-static int sb_count, sb_head;
+static ScrollBack main_back, *sb = &main_back;      /* kruhova historie odrolovanych radku */
 
-int term_top = 1, term_bot = 23;
+int term_top = 1, term_bot = 23, term_left, term_cols = 80;
 int term_x, term_y = 1;
 u8  term_base = 0x07;
 static u8 tattr = 0x07;
@@ -262,13 +270,22 @@ static char *cap;
 static u32  cap_len, cap_max;
 static bool cap_over;
 
-void term_window(int top, int bot) { term_top = top; term_bot = bot; }
+void term_window(int left, int top, int cols, int bot) { term_left = left; term_top = top; term_cols = cols; term_bot = bot; }
+void term_get(TermCtx *c) { *c = (TermCtx){ term_x, term_y, term_top, term_bot, term_left, term_cols, term_base, sb }; }
+void term_set(const TermCtx *c)
+{
+    term_window(c->left, c->top, c->cols, c->bot);
+    term_x = c->x;
+    term_y = c->y;
+    term_base = tattr = c->base;
+    sb = c->back ? c->back : &main_back;
+}
 
 void term_color(u8 a) { tattr = a; }
 
 void term_clear(void)
 {
-    v_fill(0, TERM_TOP, SCR_W, TERM_ROWS, ' ', term_base);
+    v_fill(term_left, TERM_TOP, term_cols, TERM_ROWS, ' ', term_base);
     term_x = 0;
     term_y = TERM_TOP;
     tattr = term_base;
@@ -276,23 +293,25 @@ void term_clear(void)
 
 static void scroll(void)
 {
-    memcpy(sback[sb_head], &cell[TERM_TOP * SCR_W], SCR_W * 2);
-    sb_head = (sb_head + 1) % SB_LINES;
-    if (sb_count < SB_LINES) sb_count++;
-    int n = (TERM_ROWS - 1) * SCR_W, s = TERM_TOP * SCR_W;
-    memmove(&cell[s], &cell[s + SCR_W], n * 2);
-    memmove(&blinkm[s], &blinkm[s + SCR_W], n);
-    for (int i = 0; i < n; i++) flush(s + i);
-    v_fill(0, TERM_BOT, SCR_W, 1, ' ', term_base);
+    memcpy(sb->line[sb->head], &cell[TERM_TOP * SCR_W + term_left], term_cols * 2);
+    sb->head = (sb->head + 1) % SB_LINES;
+    if (sb->n < SB_LINES) sb->n++;
+    for (int y = TERM_TOP; y < TERM_BOT; y++)
+        for (int i = y * SCR_W + term_left, e = i + term_cols; i < e; i++) {
+            cell[i] = cell[i + SCR_W];
+            blinkm[i] = blinkm[i + SCR_W];
+            flush(i);
+        }
+    v_fill(term_left, TERM_BOT, term_cols, 1, ' ', term_base);
 }
 
 static void page_wait(void)
 {
-    int x = v_text(0, term_y, " \x10\x10 Další stránka: libovolná klávesa ", 0x1E, BL_SWAP);
+    int x = v_text(term_left, term_y, " \x10\x10 Další stránka: libovolná klávesa ", 0x1E, BL_SWAP);
     v_text(x, term_y, "  Esc = konec ", 0x17, BL_NONE);
     v_cursor_show(false);
     int k = getkey();
-    v_fill(0, term_y, SCR_W, 1, ' ', term_base);
+    v_fill(term_left, term_y, term_cols, 1, ' ', term_base);
     v_cursor_show(true);
     page_lines = 0;
     if (k == KEY_ESC || k == 'q' || k == CTRL('C')) kbd_break = true;
@@ -313,8 +332,8 @@ static void screen_putc(u8 c)
     else if (c == '\r') { }
     else if (c == '\t') do screen_putc(' '); while (term_x % 8);
     else {
-        v_put(term_x, term_y, c, tattr, BL_NONE);
-        if (++term_x >= SCR_W) newline();
+        v_put(term_left + term_x, term_y, c, tattr, BL_NONE);
+        if (++term_x >= term_cols) newline();
     }
 }
 
@@ -352,7 +371,7 @@ void kerr(const char *fmt, ...)
     vsnprintf(fmtbuf, sizeof fmtbuf, fmt, ap);
     va_end(ap);
     u8 old = tattr;
-    tattr = (term_base & 0xF0) | 0x0C;
+    tattr = (term_base & 0xF0) | (term_base >> 4 == 4 ? 0x0E : 0x0C);     /* na cervene zlute */
     for (char *s = fmtbuf; *s; s++) screen_putc(*s);
     tattr = old;
 }
@@ -366,26 +385,26 @@ int term_history(void)
 {
     static Screen live;
     int off = TERM_ROWS - 1, k;
-    if (!sb_count) return 0;
+    if (!sb->n) return 0;
     v_save(&live);
     v_cursor_show(false);
     for (;;) {
-        if (off > sb_count) off = sb_count;
+        if (off > sb->n) off = sb->n;
         if (off <= 0) { k = 0; break; }
         for (int r = 0; r < TERM_ROWS; r++) {
-            int ln = sb_count - off + r;
-            const u16 *src = ln < sb_count
-                ? sback[(sb_head - sb_count + ln + SB_LINES) % SB_LINES]
-                : &live.cell[(TERM_TOP + ln - sb_count) * SCR_W];
-            for (int x = 0; x < SCR_W; x++) v_put(x, TERM_TOP + r, src[x], src[x] >> 8, BL_NONE);
+            int ln = sb->n - off + r;
+            const u16 *src = ln < sb->n
+                ? sb->line[(sb->head - sb->n + ln + SB_LINES) % SB_LINES]
+                : &live.cell[(TERM_TOP + ln - sb->n) * SCR_W + term_left];
+            for (int x = 0; x < term_cols; x++) v_put(term_left + x, TERM_TOP + r, src[x], src[x] >> 8, BL_NONE);
         }
-        v_text(SCR_W - 14, TERM_TOP, " \x18\x19 HISTORIE ", 0x5F, BL_SWAP);
+        v_text(term_left + term_cols - 14, TERM_TOP, " \x18\x19 HISTORIE ", 0x5F, BL_SWAP);
         k = getkey();
         if (k == KEY_PGUP) off += TERM_ROWS - 1;
         else if (k == KEY_PGDN) off -= TERM_ROWS - 1;
         else if (k == KEY_UP) off++;
         else if (k == KEY_DOWN) off--;
-        else if (k == KEY_HOME) off = sb_count;
+        else if (k == KEY_HOME) off = sb->n;
         else break;
     }
     v_restore(&live);

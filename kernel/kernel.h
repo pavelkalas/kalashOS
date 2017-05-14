@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "2.2"
+#define OS_VER  "3.0"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -38,6 +38,7 @@ void  strupr(char *s);
 u8    toup(u8 c);                       /* umi i ceska pismena v CP852 */
 u8    tolow(u8 c);
 bool  isdig(u8 c);
+bool  wordch(u8 c);                     /* pismeno, cislice, _ */
 int   parse_int(const char **s);        /* -1 = neni cislo */
 int   vsnprintf(char *out, size_t size, const char *fmt, va_list ap);
 int   snprintf(char *out, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -76,11 +77,12 @@ extern int scr_w, scr_h;                /* podle rozliseni; 80x25 v textovem rez
 #define SCR_W scr_w
 #define SCR_H scr_h
 #define FOOT  (scr_h - 1)               /* radek paticky */
-extern int term_top, term_bot;          /* okno terminalu; editor si ho zmensi na spodni cast */
+extern int term_top, term_bot;          /* okno terminalu: radky a sloupce obrazovky */
+extern int term_left, term_cols;        /* term_x se pocita od term_left */
 #define TERM_TOP term_top                     /* radek 0 = hlavicka, posledni = paticka */
 #define TERM_BOT term_bot
 #define TERM_ROWS (TERM_BOT - TERM_TOP + 1)
-enum { BL_NONE, BL_HIDE, BL_SWAP };     /* styly blikani znaku */
+enum { BL_NONE, BL_HIDE, BL_SWAP, BL_DIM };     /* styly blikani znaku; DIM = svetla/tmava barva */
 
 typedef struct { u16 cell[MAX_W * MAX_H]; u8 blink[MAX_W * MAX_H]; int cx, cy; bool cur; } Screen;
 
@@ -98,7 +100,15 @@ void v_save(Screen *s);
 void v_restore(const Screen *s);
 void v_blink_tick(void);
 
-void term_window(int top, int bot);
+void v_read(int x, int y, int w, int h, u16 *to);          /* kopie vyrezu obrazovky */
+void v_write(int x, int y, int w, int h, const u16 *from);
+
+#define SB_LINES 500
+typedef struct { u16 line[SB_LINES][MAX_W]; int n, head; } ScrollBack;      /* odrolovane radky */
+typedef struct { int x, y, top, bot, left, cols; u8 base; ScrollBack *back; } TermCtx;
+void term_window(int left, int top, int cols, int bot);
+void term_get(TermCtx *c);
+void term_set(const TermCtx *c);
 extern int  term_x, term_y;
 extern u8   term_base;                  /* zakladni barva terminalu */
 void term_clear(void);
@@ -118,13 +128,15 @@ enum {
     KEY_INS, KEY_DEL,
     KEY_F1 = 0x120, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10,
     KEY_F11, KEY_F12,
-    K_SHIFT = 0x1000, K_CTRL = 0x2000,  /* modifikatory u specialnich klaves */
+    KEY_NEXTWIN = 0x140, KEY_NEXTTAB, KEY_TAB1 = 0x150,     /* Alt+Tab nebo Ctrl+Tab, Ctrl+mezera, Ctrl+1.. */
+    K_SHIFT = 0x1000, K_CTRL = 0x2000, K_ALT = 0x4000,  /* modifikatory u specialnich klaves */
     KEY_ESC = 27, KEY_ENTER = 13, KEY_TAB = 9, KEY_BS = 8
 };
 #define CTRL(c) ((c) & 0x1F)
 extern volatile bool kbd_break;         /* stisknuto Ctrl+C */
 extern bool kbd_cz, kbd_caps;
 extern volatile u32 kbd_count;
+extern bool kbd_full;                   /* editor chce i Shift+Tab a Alt+sipky */
 void kbd_init(void);
 void kbd_irq(void);
 int  getkey(void);
@@ -183,13 +195,19 @@ bool le_key(LineEd *l, int k);
 void le_draw(LineEd *l, int x, int y, int w, u8 attr);
 
 void ui_title(const char *title, const char *flag);   /* hlavicka; flag blika */
+extern int ui_bar;                                    /* radek s napovedou klaves, 0 = dole; editor ji ma nahore */
 void ui_footer(const char *keys, const char *status, u8 status_attr);  /* "F1 Pomoc|F2 ..." */
 void ui_status(const char *status, u8 attr);
 void ui_idle(void);
 bool ui_sleep(u32 t);                                 /* true = preruseno klavesou */
+void ui_full(Screen *s);                              /* program pres celou obrazovku: ulozi obraz a okoli */
+void ui_full_end(const Screen *s);
 void ui_push(void);
 void ui_pop(void);
 void ui_frame(int x, int y, int w, int h, u8 attr, const char *title, u8 title_attr, bool dbl);
+void ui_border(int x, int y, int w, int h, u8 attr, bool blink);
+/* zalozky "1 JMENO"; dlouhe jmeno roluje, slot = prvni z n slotu */
+void ui_tabs(int slot, int x, int y, int w, const char *const *names, int n, int cur, u8 attr, u8 on);
 void ui_window(int x, int y, int w, int h, u8 attr, const char *title, bool warn);
 int  ui_ask(const char *title, const char *msg, const char *buttons, bool warn);  /* -1 = Esc */
 void ui_msg(const char *title, const char *msg, bool warn);
@@ -197,9 +215,10 @@ int  ui_menu(const char *title, const char **items, int n, int sel);     /* -1 =
 void ui_header_get(char *title, char *flag);          /* buffery 160 a 24 */
 extern void (*ui_idle_hook)(void);                    /* uvodni obrazovka misto hlavicky */
 bool ui_input(const char *title, const char *label, char *buf, int max);
+bool ui_input_any(const char *title, const char *label, char *buf, int max);     /* smi byt prazdne */
 bool ui_password(const char *title, const char *label, char *buf, int max);
 /* text, ktery se do sirky w nevejde, sam roluje; kazde misto ma svuj slot */
-enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_LINES, SC_MAX = SC_LINES + MAX_H };
+enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_PANEL, SC_HINT, SC_ETABS, SC_TTABS = SC_ETABS + 9, SC_LINES = SC_TTABS + 5, SC_MAX = SC_LINES + MAX_H };
 void ui_scroll(int slot, int x, int y, int w, const char *text, u8 attr);
 void ui_slide(int slot, int x, int y, int w, const char *text, u8 attr);     /* klouze i kratky text */
 void ui_scroll_clear(void);              /* zrusi vse krome titulku */
@@ -228,16 +247,26 @@ void shell_run(bool safe) __attribute__((noreturn));
 void shell_exec(char *line);             /* provede radek jako z terminalu */
 int  shell_output(char *line, char *buf, int max);      /* totez, vystup do buf; -1 = nelze */
 void shell_run_file(const char *path);   /* spusti .KS/.BAT na cele obrazovce a pocka na klavesu */
+#define LINE 200
 enum { RL_INPUT, RL_SHELL, RL_PANE };    /* cteni vstupu, prikazu, prikazu v editoru */
-int  readline(char *buf, int max, int mode);     /* 0 Ctrl+C, 1 Enter, 2 Ctrl+Z, 3 Esc, 4 F7 */
+typedef struct { char b[LINE]; LineEd l; int hp, x; bool open, tab; } Line;     /* rozepsany radek */
+/* 0 Ctrl+C, 1 Enter, 2 Ctrl+Z, vetsi = klavesa pro okno okolo; radek pak zustane rozepsany */
+void line_open(Line *l);
+int  line_edit(Line *l, int mode);
 void shell_prompt(void);
-void shell_run_here(const char *path);   /* spusti soubor v aktualnim okne terminalu */
+int  readline(char *buf, int max);       /* vstup pro skripty */
+bool shell_is_command(const char *line); /* prikaz nebo soubor, ne vyraz KalashScriptu */
 bool is_runnable(const char *name);
 int  script_run(const char *path, int argc, char **argv);  /* 0 = OK, >0 = radek chyby, <0 = chyba souboru */
 void script_list(void);                  /* vypise vsechny funkce podle navodu */
 void shell_exec_line(char *line);        /* jako shell_exec, ale uklidi Ctrl+C a strankovani */
 bool script_keyword(const char *s, int len);
-u8   code_color(const char *b, int len, int p);     /* barva znaku; volat od zacatku radku postupne */
+const char *script_builtin(int i);       /* jmena vestavenych funkci, NULL = konec */
+typedef struct Repl Repl;                /* KalashScript po radcich, promenne zustavaji */
+Repl *repl_new(void);                    /* NULL = dosla pamet */
+void repl_free(Repl *r);
+void repl_run(Repl *r, const char *src);
+int  script_check(const char *src, char *msg, int size);    /* jen rozbor: 0, nebo radek s chybou */
 bool shell_cmd_info(int i, const char **name, const char **usage, const char **desc);
 
 /* ---- settings.c ---- */
@@ -248,6 +277,7 @@ typedef struct {
     int web_auto, web_port, web_live, web_list;
     char web_path[PATHMAX];
     int tries, lock_secs, autolock, min_pass;
+    int intel;                           /* naseptavac v editoru */
     int boot_mode, keyb, autoexec;       /* 0 logo, 1 vypis, 2 rychle; 0 podle AUTOEXEC, 1 CZ, 2 US */
 } Settings;
 extern Settings cfg;
@@ -255,6 +285,7 @@ void settings_defaults(Settings *s);
 int  settings_load(Settings *s);
 bool settings_need_relaunch(void);
 void settings_run(void);
+void settings_intel(bool on);            /* zapne naseptavac a hned to ulozi */
 
 /* ---- boot.c ---- */
 void klog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -312,14 +343,57 @@ u32  rand32(void);
 int  http_request(HttpReq *q);
 int  http_download(const char *url, const char *path, bool insecure, bool show);
 
-/* ---- ksdoc.c: navod vedle editoru ---- */
-void doc_draw(int x, int w, int rows, bool focus, bool script);
+/* ---- pack.c: data ulozena za jadrem ---- */
+char *pack_get(const char *name, int *len);          /* text ukonceny nulou; NULL = neni */
+
+/* ---- terms.c: zalozky terminalu ---- */
+#define MAXTERM 5
+typedef struct {
+    bool used, ks;
+    char name[33], cwd[PATHMAX], more[2048];         /* more = zacatek viceradkoveho prikazu */
+    u8 base;
+    int x, y;                                        /* kurzor vuci oknu */
+    Line line;
+    Repl *repl;
+    u16 cell[MAX_W * MAX_H];
+    ScrollBack back;
+} Term;
+typedef struct {
+    Term t[MAXTERM];
+    int n, cur, x, y, w, h, mode, slot;
+    u8 ord[MAXTERM];                                 /* poradi zalozek */
+    char cwd[PATHMAX];                               /* adresar okoli */
+    void (*state)(int s);                            /* 0 ceka na prikaz, 1 pracuje, 2 program ceka na vstup */
+    TermCtx outer;
+} TermSet;
+void terms_place(TermSet *s, int x, int y, int w, int h);
+int  terms_new(TermSet *s, const char *name, bool ks);       /* poradi, -1 = plno, -2 = dosla pamet */
+bool terms_new_ask(TermSet *s);                      /* zepta se na druh a jmeno */
+bool terms_rename(TermSet *s);
+void terms_close(TermSet *s);                        /* aktivni zalozka */
+Term *terms_cur(TermSet *s);
+bool terms_key(TermSet *s, int k);                   /* Ctrl+mezera, Ctrl+cislo */
+void terms_tabs(TermSet *s, int x, int y, int w, u8 attr, u8 on);
+void terms_draw(TermSet *s);
+void terms_adopt(TermSet *s);                        /* prevezme, co uz na obrazovce je */
+int  terms_step(TermSet *s);                         /* jeden prikaz; 0, nebo klavesa pro okno okolo */
+void terms_run(TermSet *s, const char *path);        /* spusti soubor v aktivnim terminalu */
+
+/* ---- ksdoc.c: dokumentace vedle editoru ---- */
+enum { BOOK_KS, BOOK_HTML, BOOK_CSS, BOOK_JS, BOOK_SNIP, NBOOK };
+void doc_open(int book);
+int  doc_book(void);
+const char *doc_title(void);
+void doc_draw(int x, int y, int w, int rows, bool focus);
 bool doc_key(int k);
-void doc_find(const char *word, int len);            /* vybere heslo podle slova */
+bool doc_find(const char *word, int len);            /* vybere heslo podle slova */
 const char *doc_example(bool script);
+int  doc_lang(void);
+const char *doc_name(int book, int i);               /* i-te heslo, NULL = konec */
 extern int script_error_line;            /* posledni chyba, 0 = zadna */
 extern bool script_stopped;              /* skript prerusil uzivatel (Ctrl+C) */
-void edit_run(const char *path, bool readonly);
+bool edit_run(const char *path, bool readonly);      /* true = otevreno jako zalozka uz beziciho editoru */
 void kc_run(void);
+bool kc_pick(const char *dir, char *path);           /* vyber souboru pro editor */
 void sysmon_run(void);
 void about_run(void);

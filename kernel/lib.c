@@ -94,6 +94,8 @@ u8 tolow(u8 c)
 void strupr(char *s) { for (; *s; s++) *s = toup(*s); }
 bool isdig(u8 c) { return c >= '0' && c <= '9'; }
 
+bool wordch(u8 c) { return isdig(c) || c == '_' || toup(c) != tolow(c); }
+
 int parse_int(const char **s)
 {
     if (!isdig(**s)) return -1;

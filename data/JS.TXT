@@ -1,0 +1,24 @@
+# Slova pro JavaScript. "document.: ..." = co nabídnout za "document.", ".:" = za jakoukoliv jinou tečkou.
+const let function return if else for while of in new class extends super this constructor static get set async await try catch finally throw
+switch case default break continue typeof instanceof delete void yield import export from as null undefined true false NaN Infinity var do debugger
+document window console Math JSON Object Array String Number Boolean Date Promise Map Set Error RegExp Symbol localStorage sessionStorage
+fetch setTimeout setInterval clearTimeout clearInterval requestAnimationFrame parseInt parseFloat isNaN encodeURIComponent decodeURIComponent
+alert confirm prompt location history navigator FormData URL URLSearchParams event element structuredClone queueMicrotask crypto
+document.: querySelector( querySelectorAll( getElementById( addEventListener( createElement( body documentElement title cookie head activeElement createTextNode( createDocumentFragment( visibilityState
+console.: log( error( warn( table( info( time( timeEnd( clear( group( groupEnd(
+Math.: floor( round( random( max( min( ceil( abs( sqrt( pow( trunc( sign( PI
+JSON.: stringify( parse(
+Object.: keys( values( entries( assign( fromEntries( freeze(
+Array.: from( isArray( of(
+Number.: isNaN( isInteger( parseFloat( parseInt( MAX_SAFE_INTEGER
+Promise.: all( allSettled( race( any( resolve( reject(
+Date.: now( parse(
+localStorage.: getItem( setItem( removeItem( clear( length
+sessionStorage.: getItem( setItem( removeItem( clear(
+location.: href reload( search hash pathname hostname origin assign( replace(
+history.: back( forward( pushState( replaceState( go(
+window.: innerWidth innerHeight addEventListener( scrollTo( scrollY location localStorage matchMedia( open(
+event.: target preventDefault( stopPropagation( key currentTarget clientX clientY
+classList.: add( remove( toggle( contains( replace(
+style.: display color backgroundColor width height transform opacity setProperty(
+.: addEventListener( length map( filter( forEach( push( find( includes( textContent innerHTML value classList style dataset append( remove( join( split( slice( sort( reduce( trim( replace( replaceAll( toUpperCase( toLowerCase( toFixed( toString( toLocaleString( indexOf( startsWith( endsWith( some( every( concat( pop( shift( unshift( splice( reverse( flat( flatMap( at( keys( values( entries( has( get( set( add( delete( then( catch( finally( json( text( ok status checked disabled focus( click( closest( querySelector( querySelectorAll( setAttribute( getAttribute( removeAttribute( prepend( before( after( children parentElement nextElementSibling firstElementChild scrollIntoView( getBoundingClientRect( showModal( close( submit( reset( localeCompare( padStart( padEnd( match( matchAll( test( charAt( repeat( findIndex( fill( getFullYear( getMonth( getDate( getHours( getMinutes( getTime( toLocaleDateString( toLocaleTimeString( toISOString( message name size id className href src

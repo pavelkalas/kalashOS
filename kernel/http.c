@@ -382,7 +382,7 @@ static int dl_sink(HttpReq *q, const u8 *b, int n)
             for (int i = 0; i < 30; i++) s[k++] = i < pct * 30 / 100 ? 0xDB : 0xB0;
             snprintf(s + k, sizeof s - k, "] %s KB   ", fmt_num(q->received / 1024, num));
         } else snprintf(s, sizeof s, " Staženo %s KB   ", fmt_num(q->received / 1024, num));
-        v_text(term_x, term_y, s, (term_base & 0xF0) | 0x0A, BL_NONE);
+        v_text(term_left + term_x, term_y, s, (term_base & 0xF0) | 0x0A, BL_NONE);
     }
     return 0;
 }
@@ -407,7 +407,7 @@ int http_download(const char *url, const char *path, bool insecure, bool show)
     d.q.sink = dl_sink;
     d.show = show;
     r = http_request(&d.q);
-    if (show) v_fill(term_x, term_y, SCR_W - term_x, 1, ' ', term_base);
+    if (show) v_fill(term_left + term_x, term_y, term_cols - term_x, 1, ' ', term_base);
     if (r >= 0) { int f = dl_flush(&d); if (f) r = f; }
     if (r >= 400) r = fail("Server vrátil chybu %d%s", r, r == 404 ? " (stránka neexistuje)" : "");
     if (r >= 0) {

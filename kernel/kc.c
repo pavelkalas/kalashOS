@@ -6,7 +6,8 @@
 #define P_ATTR 0x1B
 
 typedef struct { char dir[PATHMAX]; Ent f[MAXF]; int n, sel, top; } Panel;
-static Panel pan[2];
+static Panel sets[2][2], *pan = sets[0];             /* druha sada pro vyber souboru z editoru */
+static bool picking;
 static int act;
 
 static void load(Panel *p, const char *focus)
@@ -91,10 +92,11 @@ static void draw_path(void)
 
 static void draw_all(void)
 {
-    ui_title("Kalash Commander", NULL);
+    ui_title(picking ? "Kalash Commander - vyberte soubor" : "Kalash Commander", NULL);
     draw(0);
     draw(1);
     draw_path();
+    if (picking) { ui_footer("Enter Otevřít|Tab Druhý panel|Esc Zrušit", "VÝBĚR", 0x2F); return; }
     ui_footer("F1 Pomoc|F3 Číst|F4 Edit|F5 Kopie|F6 Přesun|F7 Adr|F8 Smaž|F9 Nový|F10 Konec", NULL, 0);
 }
 
@@ -153,18 +155,24 @@ static void transfer(Panel *p, Ent *e, bool move)
     reload(NULL);
 }
 
-void kc_run(void)
+static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat soubor */
 {
-    static Screen saved;
+    static Screen scr[2];
+    static bool active[2];
     char path[PATHMAX], name[PATHMAX];
-    static bool active;
-    if (active) { ui_msg("Kalash Commander", "Commander už běží.", true); return; }
-    active = true;
-    v_save(&saved);
+    bool pick = out, was = picking, done = false;
+    Panel *old = pan;
+    int oldact = act;
+    if (active[pick]) { ui_msg("Kalash Commander", "Commander už běží.", true); return false; }
+    active[pick] = true;
+    picking = pick;
+    pan = sets[pick];
+    Screen *saved = &scr[pick];
+    ui_full(saved);
     ui_scroll_clear();
     v_cursor_show(false);
     act = 0;
-    strlcpy(pan[0].dir, fs_cwd, PATHMAX);
+    strlcpy(pan[0].dir, dir, PATHMAX);
     if (!pan[1].dir[0]) strlcpy(pan[1].dir, "\\", 2);
     pan[0].sel = pan[0].top = 0;
     load(&pan[0], NULL);
@@ -176,6 +184,8 @@ void kc_run(void)
         bool real = !is_dots(e), dir = e->attr & A_DIR;
         int k = getkey();
         path_join(path, p->dir, real ? e->name : "");
+        if (pick && (k == KEY_F4 || k == KEY_F3 || k == KEY_F9)) k = KEY_ENTER;
+        if (pick && (k == KEY_F5 || k == KEY_F6 || k == KEY_F8 || k == KEY_DEL)) continue;
         switch (k) {
         case KEY_ESC: case KEY_F10: goto out;
         case KEY_TAB: act = !act; break;
@@ -188,8 +198,9 @@ void kc_run(void)
         case KEY_ENTER:
             if (!p->n) break;
             if (dir) { enter_dir(p, e); break; }
+            if (pick) { strlcpy(out, path, PATHMAX); done = true; goto out; }
             if (is_runnable(e->name)) shell_run_file(path);
-            else edit_run(path, false);
+            else if (edit_run(path, false)) goto out;
             v_cursor_show(false);
             reload(NULL);
             break;
@@ -208,7 +219,7 @@ void kc_run(void)
             break;
         case KEY_F3: case KEY_F4:
             if (!real || dir) break;
-            edit_run(path, k == KEY_F3);
+            if (edit_run(path, k == KEY_F3)) goto out;
             reload(NULL);
             break;
         case KEY_F5: case KEY_F6:
@@ -222,7 +233,7 @@ void kc_run(void)
             if (k == KEY_F7) report(fs_mkdir(path), "Adresář nelze vytvořit");
             else {
                 int r = fs_abspath(path, name);
-                if (r) report(r, "Chyba"); else edit_run(path, false);
+                if (r) report(r, "Chyba"); else if (edit_run(path, false)) goto out;
             }
             strupr(path);
             const char *f = path + strlen(path);
@@ -251,8 +262,14 @@ void kc_run(void)
         }
     }
 out:
-    active = false;
-    ui_scroll_clear();
-    v_restore(&saved);
+    active[pick] = false;
+    picking = was;
+    pan = old;
+    act = oldact;
+    ui_full_end(saved);
     kbd_break = false;
+    return done;
 }
+
+void kc_run(void) { commander(fs_cwd, NULL); }
+bool kc_pick(const char *dir, char *path) { return commander(dir, path); }

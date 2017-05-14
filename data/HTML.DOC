@@ -1,0 +1,350 @@
+= Kostra stránky
+@ doctype | <!doctype html>
+První řádek každé stránky. Bez něj prohlížeč přejde do starého režimu a rozvržení se chová jinak.
+> <!doctype html>
+> <html lang="cs">
+> <head>
+>   <meta charset="utf-8">
+>   <title>Stránka</title>
+> </head>
+> <body>
+> </body>
+> </html>
+@ html | <html lang="cs"> ... </html>
+: lang   jazyk obsahu, používají ho čtečky a překladače
+Kořen dokumentu, obaluje head a body.
+> <html lang="cs">
+> </html>
+@ head | <head> ... </head>
+Údaje o stránce, které nejsou vidět: kódování, titulek, styly.
+> <head>
+>   <meta charset="utf-8">
+>   <title>Stránka</title>
+> </head>
+@ body | <body> ... </body>
+Viditelný obsah stránky. Na stránce je jen jednou.
+> <body>
+>   <h1>Nadpis</h1>
+> </body>
+@ title | <title>text</title>
+Název na záložce prohlížeče a ve vyhledávání. Patří do head.
+> <title>Můj web</title>
+@ meta | <meta name="..." content="...">
+: charset   kódování, vždy utf-8
+: name      viewport, description, theme-color, robots
+: content   hodnota
+Informace o stránce. Řádek viewport je nutný, aby web na mobilu nebyl zmenšený.
+> <meta charset="utf-8">
+> <meta name="viewport" content="width=device-width, initial-scale=1">
+> <meta name="description" content="O čem stránka je">
+@ link | <link rel="..." href="...">
+: rel    stylesheet, icon, preload, canonical
+: href   adresa souboru
+Připojí ke stránce jiný soubor, nejčastěji styly nebo ikonu. Patří do head a nemá uzavírací značku.
+> <link rel="stylesheet" href="style.css">
+> <link rel="icon" href="ikona.png">
+@ style | <style> ... </style>
+Styly CSS přímo ve stránce. Pro víc stránek je lepší samostatný soubor a link.
+> <style>
+>   body { font-family: system-ui; }
+> </style>
+@ script | <script src="..." defer></script>
+: src     soubor se skriptem
+: defer   spustit až po načtení stránky, v zadaném pořadí
+: async   spustit hned po stažení, pořadí není dané
+: type    module zapne import a export
+Připojí JavaScript. Uzavírací značka je povinná i u src.
+> <script src="app.js" defer></script>
+@ komentar | <!-- poznámka -->
+V prohlížeči není vidět, ve zdroji stránky ano. Nejde vnořit do sebe.
+> <!-- tady začíná menu -->
+
+= Části stránky
+@ header | <header> ... </header>
+Úvod stránky nebo sekce: logo, nadpis, navigace.
+> <header>
+>   <h1>Můj web</h1>
+> </header>
+@ nav | <nav> ... </nav>
+Hlavní odkazy. Čtečky na ně umí skočit.
+> <nav>
+>   <a href="/">Domů</a>
+>   <a href="/kontakt">Kontakt</a>
+> </nav>
+@ main | <main> ... </main>
+Hlavní obsah stránky. Na stránce má být jen jednou.
+> <main>
+>   <h1>Nadpis</h1>
+> </main>
+@ section | <section> ... </section>
+Tematická část, obvykle s vlastním nadpisem.
+> <section>
+>   <h2>Služby</h2>
+>   <p>Text</p>
+> </section>
+@ article | <article> ... </article>
+Samostatný celek, který dává smysl i mimo stránku: článek, komentář, karta zboží.
+> <article>
+>   <h2>Titulek</h2>
+>   <p>Text článku</p>
+> </article>
+@ aside | <aside> ... </aside>
+Doplňkový obsah vedle hlavního, třeba postranní panel.
+> <aside>
+>   <h2>Související</h2>
+> </aside>
+@ footer | <footer> ... </footer>
+Závěr stránky nebo sekce: kontakt, autor, odkazy.
+> <footer>
+>   <p>&copy; 2026 Moje firma</p>
+> </footer>
+@ div | <div class="..."> ... </div>
+Blok bez vlastního významu, slouží k rozvržení a stylům. Když se hodí section nebo nav, použijte raději je.
+> <div class="obal">
+> </div>
+@ span | <span class="..."> ... </span>
+Kus textu uvnitř řádku bez vlastního významu.
+> <p>Cena <span class="cena">250 Kč</span></p>
+
+= Text
+@ h1 | <h1> až <h6>
+Nadpisy podle důležitosti. Úrovně nepřeskakujte, h1 bývá na stránce jeden.
+> <h1>Hlavní nadpis</h1>
+> <h2>Kapitola</h2>
+@ p | <p> ... </p>
+Odstavec. Nesmí obsahovat bloky jako div nebo seznam.
+> <p>Text odstavce.</p>
+@ br | <br>
+Zalomení řádku, třeba v adrese. Na mezery mezi odstavci je CSS margin.
+> Hlavní 1<br>
+> 110 00 Praha
+@ hr | <hr>
+Předěl mezi tématy, kreslí se jako čára.
+> <hr>
+@ strong | <strong> ... </strong>
+Důležitý text, zobrazí se tučně.
+> <strong>Pozor</strong>
+@ em | <em> ... </em>
+Důraz ve větě, zobrazí se kurzívou.
+> To je <em>opravdu</em> nutné.
+@ small | <small> ... </small>
+Poznámka malým písmem.
+> <small>Ceny jsou včetně DPH.</small>
+@ mark | <mark> ... </mark>
+Zvýrazněný text, jako zvýrazňovačem.
+> Našli jsme <mark>tohle</mark>.
+@ code | <code> ... </code>
+Úryvek kódu v řádku. Víc řádků obalte ještě do pre.
+> <pre><code>npm start</code></pre>
+@ pre | <pre> ... </pre>
+Zachová mezery a konce řádků tak, jak jsou napsané.
+> <pre>
+> prvni
+>   druhy
+> </pre>
+@ blockquote | <blockquote> ... </blockquote>
+Delší citace.
+> <blockquote>
+>   <p>Text citace</p>
+> </blockquote>
+@ time | <time datetime="..."> ... </time>
+: datetime   strojově čitelné datum RRRR-MM-DD
+Datum nebo čas.
+> <time datetime="2026-05-14">14. května</time>
+@ entity | &nbsp; &lt; &gt; &amp; &copy;
+Znaky, které nejdou napsat přímo: &lt; je <, &gt; je >, &amp; je &, &nbsp; pevná mezera, &copy; je znak copyrightu.
+> <p>5&nbsp;kg &lt; 10&nbsp;kg</p>
+
+= Odkazy a média
+@ a | <a href="..."> ... </a>
+: href     adresa, #id na stránce, mailto: nebo tel:
+: target   _blank otevře novou záložku
+: rel      noopener u odkazů do nové záložky
+: download uloží soubor místo otevření
+Odkaz. Text má říkat, kam vede.
+> <a href="kontakt.htm">Kontakt</a>
+> <a href="https://example.com" target="_blank" rel="noopener">Jinam</a>
+> <a href="mailto:info@example.com">Napsat e-mail</a>
+@ img | <img src="..." alt="...">
+: src      soubor s obrázkem
+: alt      popis pro toho, kdo obrázek nevidí; u ozdob prázdný
+: width, height   rozměry, stránka pak při načítání neposkočí
+: loading  lazy stáhne obrázek, až když se k němu přijde
+Obrázek. Nemá uzavírací značku.
+> <img src="foto.jpg" alt="Budova školy" width="600" height="400" loading="lazy">
+@ figure | <figure> ... </figure>
+Obrázek s popiskem figcaption.
+> <figure>
+>   <img src="graf.png" alt="Graf prodejů">
+>   <figcaption>Prodeje v roce 2026</figcaption>
+> </figure>
+@ picture | <picture> ... </picture>
+Různé obrázky podle šířky okna nebo formátu. Poslední img je povinný.
+> <picture>
+>   <source media="(min-width: 800px)" srcset="velky.jpg">
+>   <img src="maly.jpg" alt="Popis">
+> </picture>
+@ video | <video src="..." controls></video>
+: controls   ovládací prvky
+: autoplay   spustit samo, jen spolu s muted
+: poster     obrázek před spuštěním
+Přehrávač videa.
+> <video src="film.mp4" controls width="640"></video>
+@ audio | <audio src="..." controls></audio>
+Přehrávač zvuku.
+> <audio src="pisen.mp3" controls></audio>
+@ iframe | <iframe src="..." title="..."></iframe>
+: title     popis obsahu
+: loading   lazy
+Vloží do stránky jinou stránku, třeba mapu.
+> <iframe src="https://example.com" title="Ukázka" width="600" height="400"></iframe>
+@ svg | <svg viewBox="..."> ... </svg>
+Vektorová kresba přímo ve stránce, ostrá v každé velikosti.
+> <svg viewBox="0 0 24 24" width="24" height="24">
+>   <circle cx="12" cy="12" r="10" fill="steelblue"/>
+> </svg>
+@ canvas | <canvas id="..." width="..." height="..."></canvas>
+Plocha, na kterou kreslí JavaScript.
+> <canvas id="platno" width="400" height="300"></canvas>
+
+= Seznamy a tabulky
+@ ul | <ul> <li> ... </li> </ul>
+Seznam s odrážkami. Uvnitř smí být přímo jen li.
+> <ul>
+>   <li>První</li>
+>   <li>Druhý</li>
+> </ul>
+@ ol | <ol start="1"> <li> ... </li> </ol>
+: start      číslo první položky
+: reversed   číslovat pozpátku
+Číslovaný seznam.
+> <ol>
+>   <li>Otevřít</li>
+>   <li>Uložit</li>
+> </ol>
+@ dl | <dl> <dt> <dd> </dl>
+Seznam pojmů dt a jejich vysvětlení dd.
+> <dl>
+>   <dt>HTML</dt>
+>   <dd>Jazyk pro obsah stránek</dd>
+> </dl>
+@ table | <table> <tr> <th> <td> </table>
+Tabulka pro data, ne pro rozvržení stránky. tr je řádek, th buňka záhlaví, td buňka.
+> <table>
+>   <thead>
+>     <tr><th>Zboží</th><th>Cena</th></tr>
+>   </thead>
+>   <tbody>
+>     <tr><td>Kniha</td><td>250 Kč</td></tr>
+>   </tbody>
+> </table>
+@ td | <td colspan="2"> ... </td>
+: colspan   přes kolik sloupců
+: rowspan   přes kolik řádků
+Buňka tabulky.
+> <td colspan="2">Celkem</td>
+
+= Formuláře
+@ form | <form action="..." method="post"> ... </form>
+: action   kam se data pošlou
+: method   get (v adrese) nebo post (v těle)
+Obal formuláře. Odeslání zachytí v JavaScriptu událost submit.
+> <form action="/odeslat" method="post">
+>   <label>Jméno <input name="jmeno" required></label>
+>   <button>Odeslat</button>
+> </form>
+@ label | <label for="..."> ... </label>
+: for   id políčka, ke kterému popisek patří
+Popisek. Kliknutí na něj označí políčko.
+> <label for="mail">E-mail</label>
+> <input id="mail" type="email" name="mail">
+@ input | <input type="..." name="...">
+: type          text, email, password, number, date, checkbox, radio, file, range, color, tel, url, search, hidden, submit
+: name          pod tímto jménem se hodnota odešle
+: value         počáteční hodnota
+: placeholder   nápověda v prázdném poli, nenahrazuje label
+: required      musí být vyplněné
+: min, max, step, maxlength, pattern   kontrola hodnoty
+Políčko formuláře. Nemá uzavírací značku.
+> <input type="number" name="kusy" value="1" min="1" max="99">
+@ textarea | <textarea name="..." rows="4"></textarea>
+Víceřádkový text. Mezi značkami je počáteční obsah.
+> <textarea name="zprava" rows="5" placeholder="Vaše zpráva"></textarea>
+@ select | <select name="..."> <option> ... </select>
+: multiple   lze vybrat víc položek
+Rozbalovací seznam. U option určuje value odeslanou hodnotu, selected výchozí volbu.
+> <select name="mesto">
+>   <option value="">Vyberte</option>
+>   <option value="brno">Brno</option>
+>   <option value="praha" selected>Praha</option>
+> </select>
+@ button | <button type="button"> ... </button>
+: type       submit (výchozí ve formuláři), button, reset
+: disabled   nejde stisknout
+Tlačítko. Mimo odeslání formuláře pište type="button".
+> <button type="button" id="ulozit">Uložit</button>
+@ fieldset | <fieldset> <legend> ... </fieldset>
+Skupina políček s nadpisem legend.
+> <fieldset>
+>   <legend>Doprava</legend>
+>   <label><input type="radio" name="doprava" value="posta"> Pošta</label>
+>   <label><input type="radio" name="doprava" value="osobne"> Osobně</label>
+> </fieldset>
+@ datalist | <datalist id="..."> <option> </datalist>
+Našeptávač k políčku, které má stejné jméno v atributu list.
+> <input list="barvy" name="barva">
+> <datalist id="barvy">
+>   <option value="modrá">
+>   <option value="zelená">
+> </datalist>
+@ progress | <progress value="..." max="..."></progress>
+Ukazatel průběhu.
+> <progress value="70" max="100">70 %</progress>
+
+= Interakce
+@ details | <details> <summary> ... </details>
+: open   na začátku rozbalené
+Rozbalovací blok bez JavaScriptu. summary je viditelný nadpis.
+> <details>
+>   <summary>Více informací</summary>
+>   <p>Skrytý text</p>
+> </details>
+@ dialog | <dialog id="..."> ... </dialog>
+Okno nad stránkou. V JavaScriptu ho otevře showModal() a zavře close().
+> <dialog id="okno">
+>   <p>Opravdu smazat?</p>
+>   <form method="dialog"><button>Zavřít</button></form>
+> </dialog>
+@ template | <template id="..."> ... </template>
+Kus HTML, který se nezobrazí, dokud ho JavaScript nezkopíruje.
+> <template id="radek">
+>   <li class="polozka"></li>
+> </template>
+
+= Atributy pro všechny značky
+@ id | id="jmeno"
+Jedinečné jméno prvku na stránce. V CSS #jmeno, v adrese stranka.htm#jmeno.
+> <section id="kontakt"></section>
+@ class | class="jedna dve"
+Třídy oddělené mezerou. V CSS .jedna, stejnou třídu může mít víc prvků.
+> <p class="uvod velke">Text</p>
+@ data | data-jmeno="hodnota"
+Vlastní údaj pro JavaScript, čte se přes prvek.dataset.jmeno.
+> <li data-id="42">Položka</li>
+@ hidden | hidden
+Prvek není vidět, dokud se atribut neodebere.
+> <p hidden>Zatím skryto</p>
+@ title-atr | title="text"
+Krátká bublina po najetí myší.
+> <abbr title="HyperText Markup Language">HTML</abbr>
+@ tabindex | tabindex="0"
+: 0    prvek jde vybrat klávesou Tab
+: -1   jen z JavaScriptu přes focus()
+Ovládání z klávesnice u prvků, které to samy neumí.
+> <div tabindex="0">Vybrat lze i mě</div>
+@ aria | aria-label="popis"
+Popis pro čtečky, když tlačítko nemá text. Další: aria-hidden, aria-expanded, role.
+> <button type="button" aria-label="Zavřít">&times;</button>
+@ style-atr | style="vlastnost: hodnota"
+Styl jen pro jeden prvek. Přebije běžné CSS, používejte výjimečně.
+> <p style="color: tomato">Text</p>

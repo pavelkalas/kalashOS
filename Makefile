@@ -26,7 +26,7 @@ $(B)/boot.bin: boot/boot.asm $(B)/kernel.bin | $(B)
 $(B)/entry.o: kernel/entry.asm | $(B)
 	nasm -f elf32 $< -o $@
 
-$(B)/%.o: kernel/%.c kernel/kernel.h Makefile | $(B)
+$(B)/%.o: kernel/%.c kernel/kernel.h kernel/edit.h Makefile | $(B)
 	gcc $(CFLAGS) -c $< -o $@
 
 $(B)/http.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
@@ -48,7 +48,10 @@ $(B)/kernel.bin: $(B)/kernel.elf
 	objcopy -O binary $< $@
 
 # Existujici obraz se jen aktualizuje (boot + kernel), soubory na disku C: zustanou
-$(IMG): $(B)/boot.bin $(B)/kernel.bin tools/mkimg.sh
+$(B)/data.pak: $(wildcard data/*) tools/mkpack.sh | $(B)
+	sh tools/mkpack.sh $@ $(sort $(wildcard data/*))
+
+$(IMG): $(B)/boot.bin $(B)/kernel.bin $(B)/data.pak tools/mkimg.sh
 	sh tools/mkimg.sh $(B)/boot.bin $(B)/kernel.bin $@
 
 run: $(IMG)

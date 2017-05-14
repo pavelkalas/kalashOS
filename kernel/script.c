@@ -9,9 +9,9 @@
 #define POOL (8u * 1024 * 1024)
 #define MAXSTR (1024 * 1024)
 #define MAXARGS 16
-static u8    pool[POOL] __attribute__((aligned(16)));
-static u32   pool_top;
-static void *bucket[24];
+typedef struct { u8 *base; u32 size, top; void *bucket[24]; } Pool;
+static u8    main_mem[POOL] __attribute__((aligned(16)));
+static Pool  main_pool = { main_mem, POOL, 0, { 0 } }, *pool = &main_pool;      /* terminal KalashScriptu ma vlastni */
 
 enum { V_NULL, V_INT, V_STR, V_ARR, V_MAP };
 typedef struct Arr Arr;
@@ -33,6 +33,7 @@ typedef struct Node {
     struct Node *a, *b, *c, *d, *next;
     struct Node *fn;                                /* N_CALL: nalezena funkce */
     int bi;                                         /* N_CALL: vestavena + 1 */
+    struct Node *all;                               /* vsechny uzly od zacatku rozboru */
 } Node;
 
 typedef struct { const char **name; V *val; int n, cap; } Env;
@@ -53,6 +54,9 @@ typedef struct State {
     V ret;
     Arr *args;
     bool ended;                                     /* exit() - neni to chyba */
+    bool repl, quiet, kept;                         /* terminal; jen kontrola; radek definoval funkci */
+    Node *all;
+    Pool *pool;
     Try *tr;                                        /* nejblizsi try { } */
     char err[200];
     struct State *up;
@@ -72,8 +76,10 @@ static void raise(const char *m, bool fatal)
     }
     script_error_line = S->line;
     script_stopped = fatal;
+    if (S->quiet) { strlcpy(S->err, m, sizeof S->err); __builtin_longjmp(S->jb, 1); }
     if (term_x) kerr("\n");
-    kerr("%s, řádek %d: %s\n", S->file, S->line, m);
+    if (S->repl) kerr("%s\n", m);
+    else kerr("%s, řádek %d: %s\n", S->file, S->line, m);
     __builtin_longjmp(S->jb, 1);
 }
 
@@ -96,12 +102,12 @@ static void *mem(u32 n)
 {
     int k = 5;
     while ((1u << k) < n + 8) if (++k >= 23) die("Příliš velký blok paměti");
-    u32 *p = bucket[k];
-    if (p) bucket[k] = *(void **)(p + 2);
+    u32 *p = pool->bucket[k];
+    if (p) pool->bucket[k] = *(void **)(p + 2);
     else {
-        if (pool_top + (1u << k) > POOL) die("Došla paměť pro skripty");
-        p = (u32 *)(pool + pool_top);
-        pool_top += 1u << k;
+        if (pool->top + (1u << k) > pool->size) die("Došla paměť pro skripty");
+        p = (u32 *)(pool->base + pool->top);
+        pool->top += 1u << k;
         p[0] = k;
     }
     memset(p + 2, 0, n);
@@ -112,8 +118,8 @@ static void mfree(void *q)
 {
     if (!q) return;
     u32 k = ((u32 *)q)[-2];
-    *(void **)q = bucket[k];
-    bucket[k] = (u32 *)q - 2;
+    *(void **)q = pool->bucket[k];
+    pool->bucket[k] = (u32 *)q - 2;
 }
 
 /* ---- hodnoty ---- */
@@ -285,27 +291,6 @@ bool script_keyword(const char *s, int len)
 
 static bool alpha(u8 c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || toup(c) != tolow(c); }
 
-/* zvyrazneni syntaxe pro editor a navod; b je radek, p == 0 zacina novy */
-u8 code_color(const char *b, int len, int p)
-{
-    static int end, skip;
-    static u8 col, quote;
-    u8 c = b[p];
-    if (!p) { end = 0; skip = -1; quote = 0; }
-    if (quote) {
-        if (p == skip) return 0x1E;
-        if (c == '\\' && quote == '"') skip = p + 1;
-        else if (c == quote) quote = 0;
-        return 0x1E;
-    }
-    if (p < end) return col;
-    if (c == '"' || c == '\'') { quote = c; return 0x1E; }
-    if (c == '#' || (c == '/' && p + 1 < len && b[p + 1] == '/')) { end = len; return col = 0x1A; }
-    if (!alpha(c) && !isdig(c)) return 0x17;
-    for (end = p; end < len && (alpha(b[end]) || isdig(b[end])); end++) { }
-    return col = isdig(c) ? 0x1D : script_keyword(b + p, end - p) ? 0x1F : end < len && b[end] == '(' ? 0x1B : 0x17;
-}
-
 static const char *intern(const char *s, int len)
 {
     for (int i = 0; i < S->nnames; i++)
@@ -397,6 +382,8 @@ static Node *node(int type)
     Node *n = mem(sizeof *n);
     n->type = type;
     n->line = S->line;
+    n->all = S->all;
+    S->all = n;
     return n;
 }
 
@@ -614,14 +601,17 @@ static Node *statement(bool top)
         n = node(N_FUNC);
         next();
         n->name = new_name();
-        for (Node *f = S->funcs; f; f = f->next) if (f->name == n->name) die("Funkce %s už existuje", n->name);
+        Node *old = S->funcs;
+        while (old && old->name != n->name) old = old->next;
+        if (old && !S->repl) die("Funkce %s už existuje", n->name);
         if (!isop('(')) die("Za jménem funkce chybí '('");
         open();
         n->a = list_until(')');
         for (Node *a = n->a; a; a = a->next) { if (a->type != N_VAR) die("Parametr musí být jméno"); n->op++; }
         n->b = block();
-        n->next = S->funcs;
-        S->funcs = n;
+        S->kept = true;
+        if (old) { old->a = n->a; old->b = n->b; old->op = n->op; }     /* v terminalu lze funkci zadat znovu */
+        else { n->next = S->funcs; S->funcs = n; }
         return node(N_BLOCK);
     }
     if (iskw("return")) {
@@ -1048,7 +1038,7 @@ static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; 
 static V f_at(ARGS)
 {
     (void)n;
-    term_x = clamp(I(a, 0), 0, SCR_W - 1);
+    term_x = clamp(I(a, 0), 0, term_cols - 1);
     term_y = TERM_TOP + clamp(I(a, 1), 0, TERM_ROWS - 1);
     return vnull();
 }
@@ -1060,26 +1050,26 @@ static V f_put(ARGS)                                /* bez posunu obrazovky, ori
     int x = I(a, 0), y = I(a, 1);
     V s = tostr(a[2], 0);
     if (y >= 0 && y < TERM_ROWS)
-        for (int i = 0; i < s.s->len && x + i < SCR_W; i++) v_put(x + i, TERM_TOP + y, s.s->d[i], ink, BL_NONE);
+        for (int i = 0; i < s.s->len && x + i < term_cols; i++) if (x + i >= 0) v_put(term_left + x + i, TERM_TOP + y, s.s->d[i], ink, BL_NONE);
     drop(s);
     return vnull();
 }
 static V f_box(ARGS)
 {
     int x = I(a, 0), y = I(a, 1), w = I(a, 2), h = I(a, 3);
-    if (w < 2 || h < 2 || x < 0 || y < 0 || x + w > SCR_W || y + h > TERM_ROWS) die("Rámeček se nevejde na obrazovku");
-    ui_frame(x, TERM_TOP + y, w, h, ink, n > 4 && T(a, 4)->len < w - 5 ? T(a, 4)->d : NULL, ink, true);
+    if (w < 2 || h < 2 || x < 0 || y < 0 || x + w > term_cols || y + h > TERM_ROWS) die("Rámeček se nevejde na obrazovku");
+    ui_frame(term_left + x, TERM_TOP + y, w, h, ink, n > 4 && T(a, 4)->len < w - 5 ? T(a, 4)->d : NULL, ink, true);
     return vnull();
 }
-static V f_width(ARGS) { NOUSE; return vint(SCR_W); }
+static V f_width(ARGS) { NOUSE; return vint(term_cols); }
 static V f_height(ARGS) { NOUSE; return vint(TERM_ROWS); }
-static V f_cursor(ARGS) { (void)n; v_cursor(term_x, term_y); v_cursor_show(I(a, 0)); return vnull(); }
+static V f_cursor(ARGS) { (void)n; v_cursor(term_left + term_x, term_y); v_cursor_show(I(a, 0)); return vnull(); }
 
 static V f_input(ARGS)
 {
     char b[200];
     if (n) emit(a, 1);
-    int r = readline(b, sizeof b, RL_INPUT);
+    int r = readline(b, sizeof b);
     v_cursor_show(false);
     if (!r) { kbd_break = false; stop(); }
     return vstr(b);
@@ -1707,21 +1697,21 @@ static V f_rmdir(ARGS) { (void)n; check(fs_rmdir(T(a, 0)->d), a[0].s->d); return
 static V f_fill(ARGS)
 {
     (void)n;
-    int x = clamp(I(a, 0), 0, SCR_W), y = clamp(I(a, 1), 0, TERM_ROWS);
-    int w = clamp(I(a, 2), 0, SCR_W - x), h = clamp(I(a, 3), 0, TERM_ROWS - y);
+    int x = clamp(I(a, 0), 0, term_cols), y = clamp(I(a, 1), 0, TERM_ROWS);
+    int w = clamp(I(a, 2), 0, term_cols - x), h = clamp(I(a, 3), 0, TERM_ROWS - y);
     if (T(a, 4)->len != 1) die("fill: poslední parametr má být jeden znak");
-    v_fill(x, TERM_TOP + y, w, h, a[4].s->d[0], ink);
+    v_fill(term_left + x, TERM_TOP + y, w, h, a[4].s->d[0], ink);
     return vnull();
 }
 static V f_progress(ARGS)
 {
     (void)n;
-    int x = I(a, 0), y = I(a, 1), w = clamp(I(a, 2), 3, SCR_W), p = clamp(I(a, 3), 0, 100);
+    int x = I(a, 0), y = I(a, 1), w = clamp(I(a, 2), 3, term_cols), p = clamp(I(a, 3), 0, 100);
     char b[8];
     if (y < 0 || y >= TERM_ROWS) return vnull();
-    for (int i = 0; i < w; i++) if (x + i >= 0 && x + i < SCR_W) v_put(x + i, TERM_TOP + y, i < w * p / 100 ? 0xDB : 0xB0, ink, BL_NONE);
+    for (int i = 0; i < w; i++) if (x + i >= 0 && x + i < term_cols) v_put(term_left + x + i, TERM_TOP + y, i < w * p / 100 ? 0xDB : 0xB0, ink, BL_NONE);
     snprintf(b, sizeof b, " %3d %%", p);
-    if (x + w >= 0 && x + w + 6 <= SCR_W) v_text(x + w, TERM_TOP + y, b, ink, BL_NONE);
+    if (x + w >= 0 && x + w + 6 <= term_cols) v_text(term_left + x + w, TERM_TOP + y, b, ink, BL_NONE);
     return vnull();
 }
 static V f_menu(ARGS)                               /* vraci index, Esc = -1 */
@@ -1947,30 +1937,27 @@ static V f_ping(ARGS)                               /* ms, -1 = bez odpovedi */
     return vint(-1);
 }
 
-typedef struct { HttpReq q; Str *s; } TextReq;
+typedef struct { HttpReq q; int len; } TextReq;
+static char webbuf[MAXSTR];
 static int text_sink(HttpReq *q, const u8 *d, int n)        /* tady se nesmi volat die() */
 {
-    Str *s = ((TextReq *)q)->s;
-    if (s->len + n > MAXSTR) { snprintf(net_error, sizeof net_error, "Odpověď je větší než 1 MB, použijte download"); return E_NET; }
-    memcpy(s->d + s->len, d, n);
-    s->len += n;
+    TextReq *t = (TextReq *)q;
+    if (t->len + n > MAXSTR) { snprintf(net_error, sizeof net_error, "Odpověď je větší než 1 MB, použijte download"); return E_NET; }
+    memcpy(webbuf + t->len, d, n);
+    t->len += n;
     return 0;
 }
 static V http_text(const char *url, const Str *body, const char *type)
 {
     TextReq t;
     memset(&t, 0, sizeof t);
-    t.s = snew(MAXSTR);
-    t.s->len = 0;
     t.q.url = url;
     t.q.sink = text_sink;
     if (body) { t.q.body = body->d; t.q.blen = body->len; t.q.type = type; }
     int r = http_request(&t.q);
-    if (r < 0) { mfree(t.s); net_fail(); }
-    if (r >= 400) { mfree(t.s); die("Server vrátil chybu %d", r); }
-    V v = from_utf8(t.s->d, t.s->len);
-    mfree(t.s);
-    return v;
+    if (r < 0) net_fail();
+    if (r >= 400) die("Server vrátil chybu %d", r);
+    return from_utf8(webbuf, t.len);
 }
 static V f_http_get(ARGS) { (void)n; return http_text(T(a, 0)->d, NULL, NULL); }
 static V f_http_post(ARGS)                          /* mapa a pole se poslou jako JSON */
@@ -2022,6 +2009,7 @@ static const BI builtins[] = {
     { "http_post", 2, 3, f_http_post }, { "download", 2, 2, f_download },
 };
 static int nbuiltins(void) { return sizeof builtins / sizeof *builtins; }
+const char *script_builtin(int i) { return i < nbuiltins() ? builtins[i].name : NULL; }
 
 /* ---- spusteni ---- */
 static __attribute__((noinline)) void protected_run(int argc, char **argv)
@@ -2038,6 +2026,24 @@ static __attribute__((noinline)) void protected_run(int argc, char **argv)
     exec(prog);
 }
 
+/* zacatek prace: vrati puvodni blok pameti; hlavni se vyprazdni, kdyz ho nikdo nepouziva */
+static Pool *begin(State *st, Pool *p)
+{
+    Pool *old = pool;
+    bool busy = p != &main_pool;
+    for (State *s = S; s; s = s->up) if (s->pool == p) busy = true;
+    pool = p;
+    if (!busy) { p->top = 0; memset(p->bucket, 0, sizeof p->bucket); }
+    st->pool = p;
+    st->up = S;
+    st->env = &st->globals;
+    st->line = 1;
+    if (!seed) { DateTime t; rtc_read(&t); seed = (ticks * 2654435761u ^ (t.sec << 16 | t.min << 8 | t.hour)) | 1; }
+    script_error_line = 0;
+    script_stopped = false;
+    return old;
+}
+
 int script_run(const char *path, int argc, char **argv)
 {
     Ent e;
@@ -2046,28 +2052,126 @@ int script_run(const char *path, int argc, char **argv)
     if (r) return r;
     if (e.attr & A_DIR) return E_ISDIR;
     if (e.size > 256 * 1024) return E_TOOBIG;
-    if (!S) { pool_top = 0; memset(bucket, 0, sizeof bucket); }
-    if (pool_top + e.size + 32 > POOL) return E_TOOBIG;
-    char *src = (char *)pool + pool_top;            /* zdrojak primo z bloku */
-    pool_top += (e.size + 32) & ~15u;
-    r = fs_read(&e, 0, src, e.size);
-    if (r < 0) return r;
-    src[e.size] = 0;
-
     memset(&st, 0, sizeof st);
+    Pool *old = begin(&st, &main_pool);
+    r = pool->top + e.size + 32 > pool->size ? E_TOOBIG : 0;
+    char *src = (char *)pool->base + pool->top;     /* zdrojak primo z bloku */
+    if (!r) { pool->top += (e.size + 32) & ~15u; r = fs_read(&e, 0, src, e.size); }
+    if (r < 0) { pool = old; return r; }
+    src[e.size] = 0;
     st.src = st.p = src;
     st.file = e.name;
-    st.env = &st.globals;
-    st.up = S;
-    if (!seed) { DateTime t; rtc_read(&t); seed = (ticks * 2654435761u ^ (t.sec << 16 | t.min << 8 | t.hour)) | 1; }
-    script_error_line = 0;
-    script_stopped = false;
     ink = term_base;
     S = &st;
     v_cursor_show(false);
     protected_run(argc, argv);
     S = st.up;
+    pool = old;
     if (!S) v_cursor_show(true);
     term_color(term_base);
     return st.ended ? 0 : script_error_line;
+}
+
+/* ---- terminal KalashScriptu: radek po radku, promenne a funkce zustavaji ---- */
+#define REPL_MEM (2u * 1024 * 1024)
+struct Repl { State st; Pool pool; bool used; };
+static Repl repls[MAXTERM];
+static u8   repl_mem[MAXTERM][REPL_MEM] __attribute__((aligned(16)));
+
+Repl *repl_new(void)
+{
+    for (int i = 0; i < MAXTERM; i++) if (!repls[i].used) {
+        memset(&repls[i], 0, sizeof repls[i]);
+        repls[i].pool.base = repl_mem[i];
+        repls[i].pool.size = REPL_MEM;
+        repls[i].used = true;
+        return &repls[i];
+    }
+    return NULL;
+}
+
+void repl_free(Repl *r) { if (r) r->used = false; }
+
+static bool is_expr(const Node *n)
+{
+    switch (n->type) {
+    case N_CONST: case N_VAR: case N_BIN: case N_AND: case N_OR: case N_NOT: case N_NEG:
+    case N_CALL: case N_INDEX: case N_LIST: case N_COND: case N_MAP: return true;
+    }
+    return false;
+}
+
+static __attribute__((noinline)) void repl_line(void)
+{
+    if (__builtin_setjmp(S->jb)) return;
+    if (!S->names) { S->names = mem(1024 * sizeof *S->names); S->args = varr(0).a; }
+    next();
+    Node *prog = statements(true);
+    S->depth = 0;
+    for (Node *n = prog->a; n; n = n->next) {
+        if (!is_expr(n)) { if (exec(n)) break; continue; }
+        V v = eval(n);                              /* vysledek vyrazu se rovnou vypise */
+        if (v.t != V_NULL) { emit(&v, 1); term_putc('\n'); }
+        drop(v);
+    }
+}
+
+void repl_run(Repl *r, const char *src)
+{
+    State *st = &r->st;
+    Pool *old = begin(st, &r->pool);
+    st->src = st->p = src;
+    st->file = "terminál";
+    st->nest = st->depth = 0;
+    st->tr = NULL;
+    st->repl = true;
+    st->kept = false;
+    st->all = NULL;
+    ink = term_base;
+    S = st;
+    v_cursor_show(false);
+    kbd_break = false;
+    repl_line();
+    if (!st->kept)                                  /* radek bez funkce uz nebude potreba */
+        for (Node *n = st->all, *x; n; n = x) { x = n->all; drop(n->val); mfree(n); }
+    S = st->up;
+    pool = old;
+    if (kbd_break) kbd_flush();
+    kbd_break = false;
+    term_color(term_base);
+}
+
+/* ---- kontrola bez spusteni ---- */
+static __attribute__((noinline)) void check_run(void)
+{
+    if (__builtin_setjmp(S->jb)) return;
+    S->names = mem(1024 * sizeof *S->names);
+    next();
+    statements(true);
+    Node *bad = NULL;
+    for (Node *n = S->all; n; n = n->all) {         /* volani neznamych funkci, prvni podle radku */
+        if (n->type != N_CALL) continue;
+        bool known = false;
+        for (Node *f = S->funcs; f; f = f->next) if (f->name == n->name) known = true;
+        for (int i = 0; i < nbuiltins() && !known; i++) known = !strcmp(builtins[i].name, n->name);
+        if (!known && (!bad || n->line < bad->line)) bad = n;
+    }
+    if (bad) { S->line = bad->line; die("Neznámá funkce %s", bad->name); }
+}
+
+int script_check(const char *src, char *msg, int size)
+{
+    State st;
+    memset(&st, 0, sizeof st);
+    Pool *old = begin(&st, &main_pool);
+    st.src = st.p = src;
+    st.quiet = true;
+    S = &st;
+    check_run();
+    S = st.up;
+    pool = old;
+    strlcpy(msg, st.err, size);
+    int r = script_error_line;
+    script_error_line = 0;
+    return r;
 }

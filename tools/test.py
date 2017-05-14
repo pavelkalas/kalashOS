@@ -134,6 +134,26 @@ def row(vm, y):
     return vm.screen().split('\n')[y]
 
 
+def okna(vm):
+    """Vnitrky oken editoru: (text, panel vpravo, terminal dole); co neni otevrene, je ''."""
+    l = [x.ljust(vm.w) for x in vm.screen().split('\n')]
+    dna = [i for i, x in enumerate(l) if x[0] == '╚']
+    x = l[dna[0]].index('╝')
+    cast = lambda a, b, c, d: '\n' + '\n'.join(q[c:d].rstrip() for q in l[a:b]) + '\n'
+    return (cast(3, dna[0], 1, x), cast(3, dna[0], x + 2, vm.w - 1) if x < vm.w - 1 else '',
+            cast(dna[0] + 2, dna[1], 1, vm.w - 1) if len(dna) > 1 else '')
+
+
+def cekej(f, co, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        r = f()
+        if r:
+            return r
+        time.sleep(.05)
+    raise AssertionError(co)
+
+
 def run_part(part):
     """Vrati None, nebo text chyby."""
     name = part.__name__
@@ -150,7 +170,7 @@ def run_part(part):
             if part is server:
                 pridej_web(img, tmp)
             vm = boot(img, tmp, name == 'editor', 'cirrus' if part in TEXT else 'std',
-                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00', **(presmerovani() if part is server else {}))
+                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00', **(presmerovani(name) if part in (server, pomucky) else {}))
             part(vm)
             vm.type('exit')
             try:
@@ -227,7 +247,7 @@ def editor(vm):
             'ret')
     vm.key('f12')
     vm.wait('kůň')
-    s = vm.screen()
+    s = okna(vm)[0]
     check('\nPříliš žluťoučký kůň\n' in s, 'psani cestiny v editoru', s)
     vm.shot('5-editor')
     vm.key('f2')
@@ -488,9 +508,12 @@ def blokace(img, tmp):
     check('PŘIPRAVEN' not in vm.screen(), 'pri blokaci neprojde ani spravne heslo')
     vm.quit()
     vm = VM(img, tmp)                               # restart a F8 blokaci nezrusi ani nezkrati
-    time.sleep(1.5)
-    vm.key('f8')
-    s = vm.wait('Příliš mnoho pokusů', 60)
+    time.sleep(1)
+    end = time.time() + 60
+    while 'Příliš mnoho pokusů' not in vm.screen() and time.time() < end:
+        vm.key('f8')
+        time.sleep(.2)
+    s = vm.wait('Příliš mnoho pokusů')
     left = int(re.search(r'za 0:(\d\d)', s)[1])
     check(30 < left <= 40, f'blokace trva i po restartu s F8 (zbyva {left} s)', s)
     end = time.time() + 60                          # klavesnice zustala CZ, heslo vzniklo na US
@@ -662,12 +685,6 @@ def skripty(vm):
     vm.cmd('cd ..')
     check('Zkopírováno: 8  beze změny: 0' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA', vm.screen())
     vm.cmd('cd skripty')
-    for path, rel in (('had.ks', 'HAD.KS'), ('..\\readme.txt', '..\\README.TXT'), ('..\\zal\\had.ks', '..\\ZAL\\HAD.KS')):
-        vm.type(f'edit {path}\n')
-        vm.wait('VKLÁDÁNÍ')
-        check(row(vm, vm.h - 2).startswith(f' {rel}  '), 'relativni cesta ' + rel, row(vm, vm.h - 2))
-        vm.key('esc')
-        vm.wait('PŘIPRAVEN')
     vm.cmd('cd ..')
     check('Zkopírováno: 0  beze změny: 8' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA podruhe')
 
@@ -881,8 +898,8 @@ def internet(vm):
 
 def terminal(vm):
     """F9 v editoru: terminal dole, pri input() v nem je klavesnice."""
-    pane = lambda: vm.screen().split('TERMINÁL', 1)[-1]
-    text = lambda: vm.screen().split('TERMINÁL', 1)[0]
+    pane = lambda: okna(vm)[2]
+    text = lambda: okna(vm)[0]
     vm.key('f12')
     vm.type('edit vstup.ks\n')
     vm.wait('VKLÁDÁNÍ')
@@ -893,37 +910,75 @@ def terminal(vm):
     vm.shot('28-terminal' if vm.w > 80 else '29-terminal-text')
     vm.type('Eva\n')
     vm.wait('Řádek 4/')
-    s = vm.wait('F7 = psát příkazy')
+    s = vm.wait('F7 = terminál')
     check('radek 50' in pane() and 'Neznámá proměnná chyba' in pane() and 'radek 50' not in text(), 'vystup jen dole, skok na chybu', s)
     check('jmeno = input(' in text(), 'editor zustal nahore', s)
     check('Eva' not in text(), 'psani slo do terminalu, ne do textu', s)
+    check(vm.screen().split('\n')[-1].strip() == 'Řádek 4/5  Sloupec 1', 'dole je jen radek a sloupec', vm.screen())
     vm.type('print("oprava") # ')
     vm.wait('print("oprava") # ')
     vm.key('f9')
     vm.wait('čeká na vstup')
     vm.key('ctrl-c')
     vm.wait('Přerušeno')
-    vm.wait('F7 = psát příkazy')
+    vm.wait('F7 = terminál')
     check(True, 'Ctrl+C v terminalu vrati do editoru')
+
+    # opakovane prechazeni nesmi pridavat radky ani ztratit rozepsany prikaz
     vm.key('f7')
-    vm.wait('Esc = do editoru')
-    vm.type('echo rucne\n')
-    check('\nrucne' in vm.wait('\nrucne'), 'F7: rucni prikazy')
+    vm.wait('F7Zavřít')
+    vm.type('echo ru')
+    vm.wait('>echo ru')
+    pred = pane()
+    for zpet, tam in (('esc', None), ('alt-tab', 'alt-tab'), ('ctrl-tab', 'f7')):
+        if zpet == 'esc':                           # rozepsany radek Esc nejdriv smaze, proto jinudy
+            continue
+        vm.key(zpet)
+        vm.wait('VKLÁDÁNÍ')
+        vm.key(tam)
+        vm.wait('F7Zavřít')
+    check(pane() == pred, 'prechod do editoru a zpet terminal neposune', pred + '-----' + pane())
+    vm.type('cne\n')
+    check('\nrucne\n' in cekej(lambda: '\nrucne\n' in pane() and pane(), 'echo'), 'rozepsany prikaz slo dokoncit')
+    pred = pane()
+    for _ in range(3):
+        vm.key('esc')
+        vm.wait('VKLÁDÁNÍ')
+        vm.key('f7')
+        vm.wait('F7Zavřít')
+    check(pane() == pred, 'Esc a F7 neodradkuji', pred + '-----' + pane())
+
+    # okraj aktivniho okna blika, ostatni ne
+    def blika(y):
+        return len({vm.raw()[(y * vm.w + vm.w - 1) * 2:][:2] for _ in range(24) if not time.sleep(.06)}) == 2
+    dole = vm.h - 1 - vm.h // 3 + 2
+    check(blika(dole) and not blika(5), 'blika okraj terminalu')
+    vm.key('alt-tab')
+    vm.wait('VKLÁDÁNÍ')
+    check(blika(5) and not blika(dole), 'po Alt+Tab blika okraj editoru')
+    vm.key('f7')
+    vm.wait('F7Zavřít')
+
     vm.type('kc\n')
     vm.wait('  volno ')
     vm.key('esc')
-    vm.wait('Esc = do editoru')
+    vm.wait('F7Zavřít')
     check('rucne' in pane() and 'jmeno = input(' in text(), 'celoobrazovkovy program se vrati do terminalu', vm.screen())
-    vm.key('esc')
-    vm.wait('F7 = psát příkazy')
+    vm.type('edit novy.txt\n')
+    s = vm.wait('2 NOVY.TXT')
+    check('1 VSTUP.KS' in s and 'VKLÁDÁNÍ' in s, 'EDIT z terminalu otevre zalozku', s)
+    vm.key('ctrl-w')
+    vm.wait('jmeno = input(')
     vm.type('X')
     vm.wait('# Xprint(chyba)')
     vm.key('f7')
-    vm.wait('Esc = do editoru')
+    vm.wait('F7Zavřít')
     vm.key('f7')
-    time.sleep(.3)
-    check('TERMINÁL' not in vm.screen(), 'F7 terminal zavre', vm.screen())
-    vm.keys('f2', 'esc')
+    vm.wait('VKLÁDÁNÍ')
+    check(pane() == '', 'F7 terminal zavre', vm.screen())
+    vm.key('f7')
+    cekej(lambda: 'rucne' in pane(), 'zavreny terminal si pamatuje obsah')
+    vm.keys('esc', 'f2', 'esc')
     vm.wait('PŘIPRAVEN')
     vm.type('cls\n')
     for i in range(3):
@@ -1019,9 +1074,8 @@ def projdi_priklady(vm, k):
 
 def navod(vm):
     """F6 v editoru otevrenem z Commanderu."""
-    half = vm.w // 2
-    right = lambda: '\n'.join(l[half:] for l in vm.screen().split('\n'))
-    left = lambda: '\n'.join(l[:half].rstrip() for l in vm.screen().split('\n'))
+    right = lambda: okna(vm)[1]
+    left = lambda: okna(vm)[0]
     vm.key('f12')
     vm.key('f2')
     vm.wait('  volno ')
@@ -1029,7 +1083,6 @@ def navod(vm):
     vm.key('f4')
     vm.wait('VKLÁDÁNÍ')
     vm.keys('down', *['right'] * 7, 'f6')            # kurzor na "sub"
-    vm.wait('návod')
     vm.wait('Vrátí část textu.')
     time.sleep(.3)
     s = right()
@@ -1038,7 +1091,8 @@ def navod(vm):
     vm.shot('18-navod' if vm.w > 80 else '19-navod-text')
     seen = {row(vm, 0)[29:-26] for _ in range(40) if not time.sleep(.1)}
     check(len(seen) > 5 and any('C:\\X.KS' in x for x in seen), 'nahore klouze cela cesta', seen)
-    check(row(vm, vm.h - 2).startswith(' X.KS  '), 'dole relativni cesta', row(vm, vm.h - 2))
+    seen = {row(vm, 2)[-40:] for _ in range(40) if not time.sleep(.1)}
+    check(len(seen) > 5, 'nadpis panelu klouze', seen)
     vm.key('home')
     vm.wait('jmeno = hodnota')
     vm.key('right')
@@ -1051,18 +1105,16 @@ def navod(vm):
         vm.key('down')
     vm.wait('if podmínka')
     vm.key('ret')
-    time.sleep(.3)
+    vm.wait('VKLÁDÁNÍ')
     s = left()
     check('print(sub("abc", 1))\nvek = 18\nif vek < 15 {\n    print("dítě")' in s, 'Enter vlozi priklad pod radek', s)
     vm.type('# psani')
     vm.wait('# psani')
     vm.key('f9')
-    vm.wait('dospělý\n', 5)
-    s = vm.wait('KalashScript - návod', 5)
-    check('\nbc\ndospělý\n' in s, 'vlozeny priklad jde rovnou spustit dole v terminalu', s)
+    cekej(lambda: '\nbc\ndospělý\n' in okna(vm)[2], 'vlozeny priklad jde rovnou spustit dole v terminalu')
+    check('if podmínka' in right(), 'panel zustal otevreny', right())
     vm.keys('f6', 'f6')
-    time.sleep(.3)
-    check('návod' not in vm.screen(), 'F6 navod zavre', vm.screen())
+    cekej(lambda: right() == '', 'F6 navod zavre')
     vm.key('esc')
     vm.wait('  volno ')
     vm.key('esc')
@@ -1071,6 +1123,422 @@ def navod(vm):
 
 def navod_text(vm):
     navod(vm)
+
+
+def menu(vm):
+    """F8: nabidka, slova, dokumentace HTML/CSS/JS, sablony."""
+    left, right = lambda: okna(vm)[0], lambda: okna(vm)[1]
+    vm.key('f12')
+    vm.type('edit web\\menu.htm\n')
+    vm.wait('VKLÁDÁNÍ')
+    vm.key('f8')
+    s = vm.wait('KalashScript Docs')
+    for x in ('Slova', 'HTML Docs', 'CSS Docs', 'JS Docs', 'Šablony', 'Nový editor', 'Nový terminál'):
+        check(x in s, 'Menu: ' + x, s)
+    vm.shot('31-menu' if vm.w > 80 else '32-menu-text')
+    seen = {row(vm, 2)[vm.w // 2:] for _ in range(60) if not time.sleep(.1)}
+    check(len(seen) > 5 and any('Menu' in x for x in seen), 'nadpis Menu klouze', seen)
+    for key, titul, heslo, zapis_ in (('h', 'HTML', 'img', '<img src='), ('c', 'CSS', 'display', 'display:'), ('j', 'JS', 'fetch', 'fetch(')):
+        vm.keys(key, 'ret')
+        vm.wait(titul + ' Docs')
+        for _ in range(90):
+            if re.search(r'\n +\W? *' + heslo, right()) and zapis_ in right().split('─')[-1]:
+                break
+            vm.key(heslo[0])
+            time.sleep(.06)
+        check(zapis_ in right().split('─')[-1] and 'Příklad' in right(), f'{titul} Docs: {heslo}', right())
+        if vm.w > 80:
+            vm.shot('33-docs-' + key)
+        vm.key('esc')
+        vm.wait('Nový editor')
+    vm.keys('home', 'ret')
+    vm.wait('Čeština')
+    vm.type('prot')
+    vm.wait('protože')
+    vm.key('down')
+    vm.keys('up', 'ret', 'ret')
+    cekej(lambda: '\nprotože protože\n' in left(), 'slova se vkladaji s mezerou')
+    check('Začíná na: prot' in right(), 'panel slov zustava otevreny', right())
+    vm.keys('esc', 'right')
+    vm.wait('Angličtina')
+    vm.type('beca')
+    vm.wait('because')
+    vm.shot('34-slova' if vm.w > 80 else '35-slova-text')
+    vm.keys('esc', 'esc')
+    vm.wait('Nový editor')
+    vm.type('ss')                                    # Slova -> Sablony
+    vm.keys('home', *['down'] * 5, 'ret')
+    vm.wait('celá prázdná stránka')
+    vm.key('ret')
+    vm.wait('VKLÁDÁNÍ')
+    check('<!doctype html>' in left() or '</html>' in left(), 'sablona se vlozi do textu', left())
+    vm.keys('f8', 'f8')
+    vm.wait('VKLÁDÁNÍ')
+    check(right() == '', 'F8 panel zavre', vm.screen())
+    # F6 pozna jazyk uvnitr HTML
+    vm.keys('ctrl-a', 'delete')
+    vm.type('<style>\n.a { display: grid; }\n</style>\n<table>')
+    vm.keys('up', 'up', 'home', *['right'] * 7, 'f6')
+    vm.wait('CSS Docs')
+    vm.wait('display:')
+    vm.keys('esc', 'esc')
+    vm.wait('VKLÁDÁNÍ')
+    vm.keys('down', 'down', 'home', 'right', 'right', 'f6')
+    vm.wait('HTML Docs')
+    check('<table>' in right(), 'F6: jazyk podle mista v souboru', right())
+    vm.keys('f6', 'f10', 'right', 'ret')
+    vm.wait('PŘIPRAVEN')
+
+
+def menu_text(vm):
+    menu(vm)
+
+
+def zalozky(vm):
+    """Zalozky editoru a terminalu, Ctrl+O, cerveny KalashScript."""
+    text, panel, pane = (lambda i: lambda: okna(vm)[i])(0), (lambda i: lambda: okna(vm)[i])(1), (lambda i: lambda: okna(vm)[i])(2)
+    vm.key('f12')
+    vm.type('cd skripty\nedit ahoj.ks\n')
+    vm.wait('1 AHOJ.KS')
+    vm.keys('f8', 'n', 'ret')                        # Menu -> Novy editor
+    vm.wait('2 Nový')
+    vm.type('had.ks')
+    vm.key('ctrl-o')
+    s = vm.wait('2 HAD.KS')
+    check('# Had:' in text(), 'Ctrl+O otevre soubor podle napsaneho jmena', s)
+    vm.key('ctrl-n')
+    vm.wait('3 Nový')
+    vm.key('ctrl-o')
+    vm.wait('vyberte soubor')
+    vm.type('p')                                     # PISKVOR.KS
+    vm.wait('PISKVOR')
+    vm.key('ret')
+    s = vm.wait('3 PISKVOR.KS')
+    check('iškvor' in text() and (vm.w == 80 or s.split('\n')[2].count('KS') == 3), 'Ctrl+O s prazdnym editorem: vyber v Commanderu', s)
+    vm.key('ctrl-n')
+    vm.type('neni.css')
+    vm.key('ctrl-o')
+    vm.wait('Vytvořit ho?')
+    vm.key('ret')
+    vm.wait('4 NENI.CSS')
+    vm.keys('ctrl-1')
+    cekej(lambda: 'Jak se' in text(), 'Ctrl+1')
+    vm.keys('ctrl-spc')
+    cekej(lambda: '# Had:' in text(), 'Ctrl+mezera')
+    check(True, 'Ctrl+cislo a Ctrl+mezera prepinaji zalozky editoru')
+    # EDIT stejneho souboru ho neotevre dvakrat
+    vm.keys('ctrl-4')
+    vm.key('f8')
+    vm.wait('Přejmenovat')
+    vm.keys('p', 'ret')                              # Prejmenovat zalozku
+    vm.wait('Jméno záložky')
+    vm.keys(*['backspace'] * 10)
+    vm.type('velmi dlouhe jmeno\n')
+    vm.wait('4 velmi dlouhe')
+    seen = {row(vm, 2) for _ in range(40) if not time.sleep(.1)}
+    check(len(seen) > 5, 'dlouhe jmeno zalozky roluje', seen)
+    vm.keys('esc')
+    vm.wait('VKLÁDÁNÍ')
+
+    # terminaly
+    vm.keys('ctrl-t')
+    vm.wait('KalashScript (červený)')
+    vm.keys('down', 'ret')
+    vm.wait('Jméno záložky')
+    vm.keys(*['backspace'] * 12)
+    vm.type('pokus\n')
+    vm.wait('1 pokus')
+    vm.wait('KS C:\\SKRIPTY>')
+    y = vm.h - 1 - vm.h // 3 + 3
+    check(vm.raw()[(y * vm.w + 5) * 2 + 1] >> 4 == 4, 'terminal KalashScriptu je cerveny')
+    def rekni(radek, ceka):
+        vm.type(radek + '\n')
+        cekej(lambda: ceka in pane(), f'{radek!r} -> {ceka!r}' + pane())
+    rekni('x = 20', 'x = 20\nKS C:')
+    rekni('x + 1', '\n21\nKS C:')
+    rekni('func dva(n) {', '>>')
+    rekni('return n * 2\n}\ndva(x)', '\n40\nKS C:')
+    rekni('"a" + x + [1, 2][0]', '\na201\n')
+    check(True, 'KalashScript: promenne a funkce zustavaji')
+    rekni('func dva(n) { return n * 3 }\ndva(x)', '\n60\n')
+    check(True, 'funkci lze zadat znovu')
+    rekni('neni(1)', '\nNeznámá funkce neni\nKS C:')
+    rekni('1 / 0', '\nDělení nulou\nKS C:')
+    rekni('ver', 'KalashOS Enterprise')
+    rekni('zaloha', 'ZALOHA')
+    rekni('x', '>x\n20\n')
+    check(True, 'prikazy shellu, skripty a chyby v KalashScriptu')
+    vm.type('cls\nn = input("kolik? ")\n')
+    vm.wait('čeká na vstup')
+    rekni('5\nint(n) + 1', '\n6\n')
+    vm.type('while true { }\n')
+    vm.wait('běží')
+    vm.key('ctrl-c')
+    vm.wait('Přerušeno')
+    check(True, 'KalashScript: input a Ctrl+C')
+    vm.shot('36-kscript' if vm.w > 80 else '37-kscript-text')
+
+    for i in range(4):
+        vm.key('ctrl-t')
+        vm.wait('Příkazový řádek')
+        vm.key('ret')
+        vm.wait('Jméno záložky')
+        vm.key('ret')
+        vm.wait(f'{i + 2} Terminál {i + 2}')
+    vm.key('ctrl-t')
+    vm.wait('nejvýš 5')
+    vm.key('ret')
+    vm.type('cd \\\necho paty\n')
+    cekej(lambda: '\npaty\n' in pane(), 'paty terminal')
+    vm.key('ctrl-spc')
+    cekej(lambda: 'Přerušeno' in pane(), 'Ctrl+mezera z posledniho na prvni')
+    vm.type('x\n')
+    cekej(lambda: '>x\n20\n' in pane(), 'promenne')
+    vm.keys('ctrl-2')
+    cekej(lambda: pane().strip() == 'C:\\SKRIPTY>', 'kazdy terminal ma svou slozku')
+    vm.keys('ctrl-5')
+    cekej(lambda: '\npaty\n' in pane(), 'Ctrl+5')
+    check(True, 'pet terminalu, kazdy ma svuj obsah, slozku a promenne')
+    vm.keys('ctrl-w', 'ctrl-1', 'ctrl-w')
+    cekej(lambda: 'pokus' not in vm.screen(), 'zavreni zalozky terminalu')
+    vm.key('esc')
+    vm.wait('VKLÁDÁNÍ')
+    vm.keys('esc')
+    vm.wait('všemi záložkami (4)')
+    vm.key('ret')
+    vm.wait('PŘIPRAVEN')
+
+    # totez v hlavnim terminalu
+    vm.type('cls\n')
+    vm.key('ctrl-t')
+    vm.wait('KalashScript (červený)')
+    vm.keys('down', 'ret')
+    vm.wait('Jméno záložky')
+    vm.key('ret')
+    s = vm.wait('2 KScript 2')
+    check('Tabs' in row(vm, 1) and '1 Terminál 1' in row(vm, 1), 'zalozky v hlavnim terminalu', s)
+    vm.type('sum(range(1, 5))\n')
+    cekej(lambda: '\n15\nKS C:\\SKRIPTY>' in vm.screen(), 'KalashScript v hlavnim terminalu')
+    vm.keys('ctrl-1')
+    vm.wait('\nC:\\SKRIPTY>')
+    vm.keys('ctrl-spc', 'ctrl-w')
+    cekej(lambda: 'Tabs' not in vm.screen(), 'zavreni')
+    vm.wait('PŘIPRAVEN')
+
+
+def zalozky_text(vm):
+    zalozky(vm)
+
+
+def inteligence(vm):
+    text = lambda: okna(vm)[0]
+    vm.key('f12')
+    vm.type('edit doplnuj.htm\n')
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('<di')
+    time.sleep(.3)
+    check('dialog' not in vm.screen(), 'vypnuta inteligence nic nenabizi')
+    vm.keys('backspace', 'backspace', 'backspace', 'f8')
+    vm.wait('VYPNUTO')
+    vm.keys('i', 'ret')
+    vm.wait('ZAPNUTO')
+    vm.keys('f8')
+    vm.type('<di')
+    vm.wait('dialog')
+    vm.key('tab')
+    vm.type(' cla')
+    vm.wait('class')
+    vm.keys('tab', 'b', 'o', 'x', 'end')
+    vm.type('>')
+    cekej(lambda: '\n<div class="box"></div>\n' in text(), 'znacka, atribut a koncova znacka')
+    check(True, 'HTML: Tab doplni znacku i atribut, > prida koncovou')
+    vm.key('ret')
+    cekej(lambda: '\n<div class="box">\n\n</div>' in text(), 'Enter mezi znackami')
+    vm.type('Dnes je dob')
+    s = vm.wait('dobře')
+    vm.shot('38-inteligence')
+    vm.key('tab')
+    vm.type(' a protoz')
+    vm.wait('protože')
+    vm.key('tab')
+    cekej(lambda: '  Dnes je dobře a protože' in text(), 'cesky slovnik i bez hacku')
+    check(True, 'cestina: doplni i s hacky')
+    vm.type('. I know that you are the most beau')
+    vm.wait('beautiful')
+    vm.keys('tab', 'end', 'ret')
+    check('most beautiful' in text(), 'anglicky slovnik podle okolnich slov', text())
+    vm.type('dobre')
+    vm.wait('dobře')
+    vm.key('esc')
+    cekej(lambda: '  dobre\n' in text() and 'dobře' not in text().split('beautiful')[1], 'Esc skryje navrh')
+    check('VKLÁDÁNÍ' in vm.screen(), 'Esc navrh skryje a editor nezavre', text())
+    vm.key('ctrl-n')
+    vm.wait('Nový')
+    vm.type('styl.css')
+    vm.key('ctrl-o')
+    vm.wait('Vytvořit')
+    vm.key('ret')
+    vm.wait('2 STYL.CSS')
+    vm.type('.karta {\nborder-r')
+    vm.wait('border-radius')
+    vm.keys('ctrl-down')
+    vm.keys('ctrl-up', 'esc', *['backspace'] * 8)
+    vm.type('disp')
+    vm.wait('display')
+    vm.key('tab')
+    vm.wait('inline-block')
+    vm.type('gr')
+    vm.key('tab')
+    cekej(lambda: '\n.karta {\n  display: grid;\n}' in text(), 'CSS: vlastnost a hodnota')
+    check(True, 'CSS: vlastnosti, hodnoty a zavorky')
+    vm.key('ctrl-n')
+    vm.type('app.js')
+    vm.key('ctrl-o')
+    vm.wait('Vytvořit')
+    vm.key('ret')
+    vm.wait('3 APP.JS')
+    vm.type('const tlacitko = document.querys')
+    vm.wait('querySelectorAll')
+    vm.key('tab')
+    vm.type("'.karta')")                             # uvozovky a zavorka se zavrou samy
+    vm.key('end')
+    vm.type(';\ntla')
+    vm.wait('tlacitko')
+    vm.key('tab')
+    cekej(lambda: "\nconst tlacitko = document.querySelector('.karta');\ntlacitko\n" in text(), 'JS')
+    check(True, 'JS: metody za teckou a jmena z textu')
+    vm.key('ctrl-a')
+    vm.key('delete')
+    vm.keys('f2', 'ctrl-1', 'f2')
+    vm.wait('ULOŽENO')
+    vm.keys('ctrl-2', 'f2')
+    vm.wait('ULOŽENO')
+    vm.key('f10')
+    vm.wait('PŘIPRAVEN')
+    check('inteligence=1' in vm.cmd('type \\system\\settings.cfg', 'inteligence'), 'volba je hned na disku')
+    s = vm.cmd('dir \\system\\slova')
+    check('CS_WORDS' in s and 'EN_WORDS' in s, 'slovniky jsou na disku', s)
+    vm.cmd('echo zzkalash > \\system\\slova\\XX_WORDS.TXT')
+
+
+def inteligence_po(img, tmp):
+    vm = boot(img, tmp)
+    vm.key('f12')
+    vm.type('edit pis.txt\n')
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('proto')
+    vm.wait('protože')
+    vm.key('esc')
+    vm.type(' zzk')
+    vm.wait('zzkalash')
+    check(True, 'inteligence prezije restart a zna vlastni slovnik')
+    vm.key('f8')
+    vm.wait('ZAPNUTO')
+    vm.keys('i', 'ret')
+    vm.wait('VYPNUTO')
+    vm.keys('f8', 'f10', 'right', 'ret')
+    vm.wait('PŘIPRAVEN')
+    check('inteligence=0' in vm.cmd('type \\system\\settings.cfg', 'inteligence'), 'vypnuti se taky ulozi')
+    return vm
+
+
+def pomucky(vm):
+    """Zkratky, kontrola, zformatovani, komentare, vraceni zmen, nahrazeni, nahled."""
+    text = lambda: okna(vm)[0]
+    je = lambda co, popis: check(cekej(lambda: co in text(), popis + '\n' + repr(co) + text(), 10), popis)
+    vm.key('f12')
+    vm.type('edit \\web\\zk.htm\n')
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('ul>li.bod*2>a{Odkaz $}')
+    vm.key('tab')
+    je('\n<ul>\n  <li class="bod">\n    <a href="">Odkaz 1</a>\n  </li>\n  <li class="bod">\n    <a href="">Odkaz 2</a>\n  </li>\n</ul>\n', 'zkratka se rozbali')
+    vm.key('ctrl-z')
+    je('\nul>li.bod*2>a{Odkaz $}\n', 'Ctrl+Z vrati zkratku')
+    vm.key('ctrl-r')
+    je('Odkaz 2', 'Ctrl+R zmenu zopakuje')
+    vm.keys('ctrl-a', 'delete')
+    vm.type('<div>\n<p>text\n<b>tucne</p>\n</div>\n')
+    vm.key('ctrl-b')
+    s = vm.wait('Značka <b> není uzavřená')
+    check('Řádek 3:' in s, 'kontrola HTML', s)
+    vm.key('ret')
+    vm.wait('Řádek 3/')
+    vm.key('end')
+    vm.keys('left', 'left', 'left', 'left')
+    vm.type('</b>')
+    vm.key('ctrl-b')
+    vm.wait('žádná chyba')
+    vm.key('ret')
+    vm.key('ctrl-p')
+    je('\n<div>\n  <p>text\n    <b>tucne</b></p>\n</div>\n', 'zformatovani HTML')
+    vm.key('ctrl-z')
+    je('\n<div>\n<p>text\n<b>tucne</b></p>\n', 'zformatovani jde vratit najednou')
+    vm.keys('ctrl-home', 'down', 'ctrl-k')
+    je('\n<!-- <p>text -->\n', 'zakomentovani')
+    vm.key('ctrl-k')
+    je('\n<div>\n<p>text\n', 'odkomentovani')
+    vm.keys('shift-down', 'shift-down', 'tab')
+    je('\n  <p>text\n  <b>tucne</b></p>\n</div>', 'Tab odsadi vyber')
+    vm.key('shift-tab')
+    je('\n<p>text\n<b>tucne</b></p>\n', 'Shift+Tab odsazeni zrusi')
+    vm.keys('ctrl-home', 'down', 'ctrl-d')
+    je('\n<p>text\n<p>text\n', 'Ctrl+D zdvoji radek')
+    vm.keys('ctrl-z', 'alt-up')
+    je('\n<p>text\n<div>\n<b>', 'Alt+sipka posune radek')
+    vm.keys('alt-down', 'ctrl-home', 'ctrl-l')
+    vm.wait('Hledaný text')
+    vm.type('text\n')
+    vm.wait('Nahradit za')
+    vm.type('obsah\n')
+    vm.wait('Nahradit označený')
+    vm.keys('v')
+    vm.wait('Nahrazeno: 1')
+    vm.key('ret')
+    je('<p>obsah', 'najit a nahradit')
+    vm.key('ctrl-g')
+    vm.wait('Číslo řádku')
+    vm.type('4\n')
+    vm.wait('Řádek 4/')
+    vm.key('f9')                                     # ulozi a pusti server
+    s = vm.wait('Otevřete v prohlížeči')
+    check(f'http://localhost:{PORT["pomucky"]}/ZK.HTM' in s, 'F9 ukaze adresu nahledu', s)
+    vm.shot('39-nahled')
+    st, b, _ = ziskej('/ZK.HTM', cast='pomucky')
+    check(st == 200 and b'<p>obsah' in b and b'__kalash/zmeny' in b, 'nahled bezi i s obnovovanim', b)
+    vm.key('ret')
+    stare = cislo('pomucky')
+    vm.type('<i>novinka</i>')
+    vm.key('f2')
+    vm.wait('ULOŽENO')
+    check(zmena(stare, cast='pomucky') and 'novinka' in ziskej('/ZK.HTM', cast='pomucky')[1].decode(), 'po F2 se stranka obnovi')
+    vm.key('ctrl-n')
+    vm.type('zk.css')
+    vm.key('ctrl-o')
+    vm.wait('Vytvořit')
+    vm.key('ret')
+    vm.wait('2 ZK.CSS')
+    vm.type('.a {\nm10-20')
+    vm.key('tab')
+    vm.type('\ncolor red;\n}\n')
+    je('\nmargin: 10px 20px;\n', 'zkratka v CSS')
+    vm.key('ctrl-b')
+    vm.wait('chybí dvojtečka')
+    vm.keys('ret', 'ctrl-w', 'right', 'ret')
+    vm.wait('<div>')
+    vm.key('ctrl-n')
+    vm.type('zk.ks')
+    vm.key('ctrl-o')
+    vm.wait('Vytvořit')
+    vm.key('ret')
+    vm.wait('2 ZK.KS')
+    vm.type('if 1 {\nprint(1)\n}\nprnt(2)\n')
+    vm.key('ctrl-b')
+    s = vm.wait('Neznámá funkce prnt')
+    check('Řádek 4:' in s, 'kontrola KalashScriptu', s)
+    vm.keys('ret', 'ctrl-p')
+    je('\nif 1 {\n    print(1)\n}\n', 'zformatovani KalashScriptu')
+    vm.keys('f10', 'right', 'ret')
+    vm.wait('PŘIPRAVEN')
 
 
 def volny_port():
@@ -1089,15 +1557,17 @@ def pridej_web(img, tmp):
     zapis(img, tmp, '/WEB/POD/CAST.TXT', 'Příliš\n')
 
 
-def presmerovani():
-    global WWW
-    WWW = volny_port()
-    return {'net': f'user,id=n0,hostfwd=tcp:127.0.0.1:{WWW}-:80',
-            'extra': ('-fw_cfg', f'name=opt/kalash/host,string={WWW}:80:10.0.2.15')}
+PORT = {}                                           # cast -> port jejiho serveru na PC
 
 
-def ziskej(url, method='GET', body=None):
-    c = http.client.HTTPConnection('127.0.0.1', WWW, timeout=20)
+def presmerovani(cast):
+    p = PORT[cast] = volny_port()
+    return {'net': f'user,id=n0,hostfwd=tcp:127.0.0.1:{p}-:80',
+            'extra': ('-fw_cfg', f'name=opt/kalash/host,string={p}:80:10.0.2.15')}
+
+
+def ziskej(url, method='GET', body=None, cast='server'):
+    c = http.client.HTTPConnection('127.0.0.1', PORT[cast], timeout=20)
     try:
         c.request(method, url, body)
         r = c.getresponse()
@@ -1106,20 +1576,21 @@ def ziskej(url, method='GET', body=None):
         c.close()
 
 
-def cislo():
-    return ziskej('/__kalash/zmeny')[1]
+def cislo(cast='server'):
+    return ziskej('/__kalash/zmeny', cast=cast)[1]
 
 
-def zmena(stare, timeout=5):
+def zmena(stare, timeout=5, cast='server'):
     end = time.time() + timeout
     while time.time() < end:
-        if cislo() != stare:
+        if cislo(cast) != stare:
             return True
         time.sleep(.1)
     return False
 
 
 def server(vm):
+    WWW = PORT['server']
     vm.key('f12')
     s = vm.cmd('serve')
     check('Server neběží' in s, 'SERVE bez serveru', s)
@@ -1367,10 +1838,10 @@ def po_restartu(img, tmp):
 
 
 PARTS = [nastaveni, sprava, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, internet, terminal, terminal_text,
+         jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, inteligence, pomucky,
          server]
-TEXT = [textovy_rezim, navod_text, terminal_text]
-AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu}
+TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text]
+AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po}
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()

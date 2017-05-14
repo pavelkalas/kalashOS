@@ -313,6 +313,8 @@ void auth_login(bool lock)
     int f = 0;
     void (*hook)(bool) = key_wait_hook;
     if (!auth_enabled()) return;
+    int bar = ui_bar;
+    ui_bar = 0;
     key_wait_hook = NULL;
     v_save(&saved);
     ui_header_get(title, flag);
@@ -378,6 +380,7 @@ void auth_login(bool lock)
     }
     strlcpy(auth_user, user_find(name)->name, sizeof auth_user);
     if (title[0]) ui_title(title, flag);
+    ui_bar = bar;
     v_restore(&saved);
     key_wait_hook = hook;
     kbd_break = false;

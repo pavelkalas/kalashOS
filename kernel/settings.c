@@ -31,7 +31,7 @@ static const struct { const char *key; u8 kind; u16 off; int min, max; } keys[] 
     { "web_obnova", K_NUM, F(web_live), 0, 1 }, { "web_vypis", K_NUM, F(web_list), 0, 1 },
     { "pokusy", K_NUM, F(tries), 1, 20 }, { "blokace", K_NUM, F(lock_secs), 5, 3600 }, { "zamek_minut", K_NUM, F(autolock), 0, 240 },
     { "min_heslo", K_NUM, F(min_pass), 4, 20 }, { "start", K_NUM, F(boot_mode), 0, 2 }, { "klavesnice", K_NUM, F(keyb), 0, 2 },
-    { "autoexec", K_NUM, F(autoexec), 0, 1 },
+    { "autoexec", K_NUM, F(autoexec), 0, 1 }, { "inteligence", K_NUM, F(intel), 0, 1 },
 };
 #define NKEYS (int)(sizeof keys / sizeof *keys)
 
@@ -94,6 +94,15 @@ static int save(const Settings *s)
     return sys_write(PATH, t, n);
 }
 
+void settings_intel(bool on)
+{
+    Settings s;
+    settings_load(&s);
+    s.intel = cfg.intel = on;
+    int r = save(&s);
+    if (r) ui_msg("Nastavení nelze uložit", fs_error(r), true);
+}
+
 /* QEMU zna adresu a port od spusteni; po jejich zmene ho musi spoustec pustit znovu */
 bool settings_need_relaunch(void)
 {
@@ -104,8 +113,8 @@ bool settings_need_relaunch(void)
 }
 
 /* ---- okno ---- */
-enum { C_VIDEO, C_NET, C_WEB, C_USERS, C_SEC, C_BOOT, NCAT };
-static const char *const cats[NCAT] = { "Obraz", "Síť", "HTTP server", "Uživatelé", "Zabezpečení", "Start systému" };
+enum { C_VIDEO, C_NET, C_WEB, C_USERS, C_SEC, C_BOOT, C_EDIT, NCAT };
+static const char *const cats[NCAT] = { "Obraz", "Síť", "HTTP server", "Uživatelé", "Zabezpečení", "Start systému", "Editor" };
 enum { T_BOOL, T_PICK, T_NUM, T_IP, T_PATH, T_RES, T_COLOR, T_USER, T_ADD, T_RESET };
 typedef struct { u8 cat, type; u16 off; const char *label; const char *const *opts; int min, max; const char *unit, *help; } Item;
 
@@ -134,6 +143,7 @@ static const Item items[] = {
     { C_BOOT, T_PICK, F(boot_mode), "Úvodní obrazovka", boots, 0, 0, "", "Při logu ukáže Esc podrobný výpis. Později ho vypíše příkaz DMESG." },
     { C_BOOT, T_PICK, F(keyb), "Klávesnice", keybs, 0, 0, "", "Rozložení po startu. F12 ho přepíná kdykoliv." },
     { C_BOOT, T_BOOL, F(autoexec), "Spouštět AUTOEXEC.BAT", NULL, 0, 0, "", "Dávka s příkazy, které se provedou po každém startu." },
+    { C_EDIT, T_BOOL, F(intel), "Inteligence", NULL, 0, 0, "", "Editor při psaní napovídá slova, značky a vlastnosti, Tab je doplní. Přepíná se i v editoru: F8, Inteligence." },
     { C_BOOT, T_RESET, 0, "Obnovit výchozí nastavení", NULL, 0, 0, "", "Vrátí všechny hodnoty na všech stránkách. Účty zůstanou." },
 };
 #define NITEMS (int)(sizeof items / sizeof *items)
@@ -370,6 +380,7 @@ static bool store(void)                             /* true = zavrit okno */
     int r = save(&ed);
     if (r) { ui_msg("Nastavení nelze uložit", fs_error(r), true); return false; }
     disk = ed;
+    cfg.intel = ed.intel;
     log_event("AUDIT", "změněno nastavení systému");
     r = ui_ask("Nastavení uloženo", "Změny se projeví po restartu.\nRestartovat teď?", "Restartovat|Později", false);
     if (r == 0) { log_event("INFO", "restart systému"); reboot(); }
@@ -382,7 +393,7 @@ void settings_run(void)
     static bool active;
     if (active) { ui_msg("Nastavení", "Nastavení už je otevřené.", true); return; }
     active = true;
-    v_save(&saved);
+    ui_full(&saved);
     ui_scroll_clear();
     v_cursor_show(false);
     settings_load(&ed);
@@ -421,7 +432,6 @@ void settings_run(void)
         }
     }
     active = false;
-    ui_scroll_clear();
-    v_restore(&saved);
+    ui_full_end(&saved);
     kbd_break = false;
 }

@@ -1,0 +1,46 @@
+# Slova pro HTML. "a: href" = za <a nabídne href, "type=: text" = hodnoty atributu, "*:" = atributy pro všechny značky.
+div p a span h1 h2 h3 ul li img section header footer nav main article button form input label strong em br table tr td th
+script style link meta title head body html aside h4 h5 h6 ol hr small mark code pre blockquote figure figcaption picture source
+video audio iframe svg path circle rect canvas thead tbody tfoot caption colgroup col textarea select option optgroup fieldset legend datalist
+output progress meter details summary dialog template noscript time address abbr cite sub sup del ins kbd samp var b i u s dl dt dd base search wbr
+*: class id style title hidden lang tabindex role data- aria-label aria-hidden aria-expanded contenteditable draggable onclick
+a: href target rel download
+img: src alt width height loading srcset sizes decoding
+link: rel href type media sizes
+script: src defer async type
+meta: charset name content property http-equiv
+input: type name value placeholder required min max step maxlength pattern autocomplete checked disabled readonly list
+textarea: name rows cols placeholder required maxlength readonly
+select: name multiple required disabled
+option: value selected disabled
+button: type disabled name value
+form: action method enctype autocomplete novalidate
+label: for
+html: lang
+video: src controls autoplay muted loop poster width height playsinline
+audio: src controls loop muted
+iframe: src title width height loading allow allowfullscreen
+source: src srcset media type
+td: colspan rowspan
+th: colspan rowspan scope
+ol: start reversed type
+time: datetime
+details: open
+progress: value max
+canvas: width height
+svg: viewBox width height fill stroke
+circle: cx cy r fill stroke
+rect: x y width height rx fill stroke
+path: d fill stroke stroke-width
+type=: text email password number date checkbox radio file range color tel url search hidden submit button reset module
+rel=: stylesheet icon noopener noreferrer nofollow preload canonical
+target=: _blank _self _parent _top
+method=: post get dialog
+loading=: lazy eager
+charset=: utf-8
+lang=: cs en sk de pl
+name=: viewport description theme-color robots author
+autocomplete=: on off name email tel username current-password new-password
+scope=: col row
+enctype=: multipart/form-data application/x-www-form-urlencoded
+http-equiv=: refresh content-security-policy
