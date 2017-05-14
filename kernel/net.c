@@ -241,20 +241,41 @@ static void udp_input(u32 src, u32 dst, const u8 *p, u32 len)
 
 static void udp_listen(u16 port) { udp.port = port; udp.len = 0; }
 
-/* ---- TCP: jedno spojeni ---- */
-enum { CLOSED, SYN_SENT, ESTAB, RESET };
+/* ---- TCP: jedno odchozi spojeni (cl) a NSRV prichozich pro HTTP server (sv) ---- */
+enum { CLOSED, SYN_SENT, SYN_RCVD, ESTAB, RESET };
 #define RXBUF 65536
 #define TXBUF 16384
-static struct {
+#define SRXBUF 4096
+typedef struct {
     int state;
     u32 rip, una, nxt, wnd, rcv;
     u16 lport, rport;
     int mss, rhead, rcount, tlen;
     bool peer_fin, fin, fin_sent, starved;
     u32 timer, rto;
-    int tries;
-    u8 rx[RXBUF], tx[TXBUF];
-} tc;
+    int tries, rcap;
+    u32 born;
+    bool got;                                       /* uz prisla nejaka data */
+    u8 *rx, *tx;
+} Conn;
+static u8 cl_rx[RXBUF], cl_tx[TXBUF], sv_rx[NSRV][SRXBUF], sv_tx[NSRV][TXBUF];
+static Conn cl, sv[NSRV];
+static u16 listen_port;
+
+static void conn_init(Conn *c, u32 rip, u16 lport, u16 rport)
+{
+    int i = c - sv;
+    memset(c, 0, sizeof *c);
+    c->rx = c == &cl ? cl_rx : sv_rx[i];
+    c->tx = c == &cl ? cl_tx : sv_tx[i];
+    c->rcap = c == &cl ? RXBUF : SRXBUF;
+    c->rip = rip; c->lport = lport; c->rport = rport;
+    c->una = rand32();
+    c->nxt = c->una + 1;
+    c->mss = 536;
+    c->rto = 30;                                    /* prvni pokus casto jen zjisti MAC */
+    c->timer = c->born = ticks;
+}
 
 static void tcp_seg(u32 rip, u16 lport, u16 rport, u32 seq, u32 ack, int flags, int wnd, const u8 *data, u32 len)
 {
@@ -269,50 +290,87 @@ static void tcp_seg(u32 rip, u16 lport, u16 rport, u32 seq, u32 ack, int flags, 
     ip_send(o, rip, 6, hl + len);
 }
 
-static void tcp_out(int flags, u32 seq, const u8 *d, u32 len)
+static void tcp_out(Conn *c, int flags, u32 seq, const u8 *d, u32 len)
 {
-    int w = RXBUF - tc.rcount;
+    int w = c->rcap - c->rcount;
     if (w > 65535) w = 65535;
-    tc.starved = w < 2 * 1460;
-    tcp_seg(tc.rip, tc.lport, tc.rport, seq, flags & 16 ? tc.rcv : 0, flags, w, d, len);
+    c->starved = w < 2 * 1460;
+    tcp_seg(c->rip, c->lport, c->rport, seq, flags & 16 ? c->rcv : 0, flags, w, d, len);
 }
 
-static void tcp_push(void)                          /* poslat, co se vejde do okna */
+static void tcp_push(Conn *c)                          /* poslat, co se vejde do okna */
 {
-    if (tc.state != ESTAB) return;
+    if (c->state != ESTAB) return;
     for (;;) {
-        int sent = tc.nxt - tc.una, left = tc.tlen - sent, room = (int)tc.wnd - sent, n = left;
-        if (sent > tc.tlen) return;                 /* FIN uz odesel */
+        int sent = c->nxt - c->una, left = c->tlen - sent, room = (int)c->wnd - sent, n = left;
+        if (sent > c->tlen) return;                 /* FIN uz odesel */
         if (n > room) n = room;
-        if (n > tc.mss) n = tc.mss;
+        if (n > c->mss) n = c->mss;
         if (n > 0) {
-            if (!sent) tc.timer = ticks;
-            tcp_out(16 | 8, tc.nxt, tc.tx + sent, n);
-            tc.nxt += n;
+            if (!sent) c->timer = ticks;
+            tcp_out(c, 16 | 8, c->nxt, c->tx + sent, n);
+            c->nxt += n;
             continue;
         }
-        if (!left && tc.fin && !tc.fin_sent) {
-            tcp_out(16 | 1, tc.nxt++, NULL, 0);
-            tc.fin_sent = true;
-            tc.timer = ticks;
+        if (!left && c->fin && !c->fin_sent) {
+            tcp_out(c, 16 | 1, c->nxt++, NULL, 0);
+            c->fin_sent = true;
+            c->timer = ticks;
         }
         return;
     }
 }
 
-static void tcp_timer(void)
+static void tcp_timer(Conn *c)
 {
-    if (tc.state != SYN_SENT && tc.state != ESTAB) return;
-    bool pending = tc.state == SYN_SENT || tc.nxt != tc.una || tc.tlen > 0;
-    if (!pending || ticks - tc.timer < tc.rto) return;
-    if (++tc.tries > 7) { tc.state = RESET; return; }
-    tc.timer = ticks;
-    if (tc.rto < 1000) tc.rto *= 2;
-    if (tc.state == SYN_SENT) { tcp_out(2, tc.una, NULL, 0); return; }
-    if (!tc.wnd && tc.tlen) { tcp_out(16, tc.una, tc.tx, 1); if (tc.nxt == tc.una) tc.nxt++; return; }   /* sonda */
-    tc.nxt = tc.una;                                /* znovu od nepotvrzeneho */
-    tc.fin_sent = false;
-    tcp_push();
+    if (c->state == CLOSED || c->state == RESET) return;
+    bool pending = c->state != ESTAB || c->nxt != c->una || c->tlen > 0;
+    if (!pending || ticks - c->timer < c->rto) return;
+    if (++c->tries > 7) { c->state = RESET; return; }
+    c->timer = ticks;
+    if (c->rto < 1000) c->rto *= 2;
+    if (c->state != ESTAB) { tcp_out(c, c->state == SYN_SENT ? 2 : 18, c->una, NULL, 0); return; }
+    if (!c->wnd && c->tlen) { tcp_out(c, 16, c->una, c->tx, 1); if (c->nxt == c->una) c->nxt++; return; }   /* sonda */
+    c->nxt = c->una;                                /* znovu od nepotvrzeneho */
+    c->fin_sent = false;
+    tcp_push(c);
+}
+
+static void read_mss(Conn *c, const u8 *p, u32 hl)
+{
+    for (u32 i = 20; i + 1 < hl && p[i];) {
+        if (p[i] == 1) { i++; continue; }
+        if (p[i + 1] < 2) break;
+        if (p[i] == 2 && p[i + 1] == 4 && i + 4 <= hl) c->mss = g16(p + i + 2);
+        i += p[i + 1];
+    }
+    if (c->mss > 1460) c->mss = 1460;
+    if (c->mss < 64) c->mss = 64;
+}
+
+static Conn *find_conn(u32 rip, u16 lport, u16 rport)
+{
+    for (int i = -1; i < NSRV; i++) {
+        Conn *c = i < 0 ? &cl : &sv[i];
+        if (c->state != CLOSED && c->state != RESET && c->rip == rip && c->rport == rport && c->lport == lport) return c;
+    }
+    return NULL;
+}
+
+/* nove prichozi spojeni; prohlizece si otviraji i spojeni do zasoby, ta pripadne ustoupi */
+static void tcp_accept(u32 src, const u8 *p, u32 hl)
+{
+    int k = -1;
+    for (int i = 0; i < NSRV && k < 0; i++) if (sv[i].state == CLOSED || sv[i].state == RESET) k = i;
+    for (int i = 0; i < NSRV && k < 0; i++) if (!sv[i].got && ticks - sv[i].born > 100) { srv_abort(i); k = i; }
+    if (k < 0) return;                              /* klient to za chvili zkusi znovu */
+    Conn *c = &sv[k];
+    conn_init(c, src, g16(p + 2), g16(p));
+    read_mss(c, p, hl);
+    c->rcv = g32(p + 4) + 1;
+    c->state = SYN_RCVD;
+    web_accept(k);
+    tcp_out(c, 18, c->una, NULL, 0);
 }
 
 static void tcp_input(u32 src, u32 dst, const u8 *p, u32 len)
@@ -323,87 +381,100 @@ static void tcp_input(u32 src, u32 dst, const u8 *p, u32 len)
     if (hl < 20 || hl > len) return;
     const u8 *d = p + hl;
     int n = len - hl;
-    if (tc.state == CLOSED || tc.state == RESET || src != tc.rip || g16(p) != tc.rport || g16(p + 2) != tc.lport) {
+    Conn *c = find_conn(src, g16(p + 2), g16(p));
+    if (!c && listen_port && g16(p + 2) == listen_port && (fl & 0x17) == 2) { tcp_accept(src, p, hl); return; }
+    if (!c) {
         if (!(fl & 4)) tcp_seg(src, g16(p + 2), g16(p), fl & 16 ? ack : 0, seq + n + (fl & 1) + (fl >> 1 & 1), fl & 16 ? 4 : 20, 0, NULL, 0);
         return;
     }
-    if (tc.state == SYN_SENT) {
-        if ((fl & 16) && ack != tc.una + 1) return;
-        if (fl & 4) { if (fl & 16) tc.state = RESET; return; }
+    if (c->state == SYN_SENT) {
+        if ((fl & 16) && ack != c->una + 1) return;
+        if (fl & 4) { if (fl & 16) c->state = RESET; return; }
         if ((fl & 18) != 18) return;
-        for (u32 i = 20; i + 1 < hl && p[i];) {     /* volba MSS */
-            if (p[i] == 1) { i++; continue; }
-            if (p[i + 1] < 2) break;
-            if (p[i] == 2 && p[i + 1] == 4 && i + 4 <= hl) tc.mss = g16(p + i + 2);
-            i += p[i + 1];
-        }
-        if (tc.mss > 1460) tc.mss = 1460;
-        if (tc.mss < 64) tc.mss = 64;
-        tc.una = tc.nxt = ack;
-        tc.rcv = seq + 1;
-        tc.wnd = g16(p + 14);
-        tc.state = ESTAB;
-        tc.tries = 0;
-        tc.rto = 50;
-        tcp_out(16, tc.nxt, NULL, 0);
+        read_mss(c, p, hl);
+        c->una = c->nxt = ack;
+        c->rcv = seq + 1;
+        c->wnd = g16(p + 14);
+        c->state = ESTAB;
+        c->tries = 0;
+        c->rto = 50;
+        tcp_out(c, 16, c->nxt, NULL, 0);
         return;
     }
-    if (fl & 4) { if (seq - tc.rcv < RXBUF) tc.state = RESET; return; }
+    if (c->state == SYN_RCVD) {
+        if (fl & 4) { c->state = CLOSED; return; }
+        if ((fl & 18) == 2) { tcp_out(c, 18, c->una, NULL, 0); return; }     /* nase odpoved se ztratila */
+        if (!(fl & 16) || ack != c->una + 1) return;
+        c->una = c->nxt = ack;
+        c->state = ESTAB;
+        c->tries = 0;
+        c->rto = 50;
+        c->timer = ticks;
+    }
+    if (fl & 4) { if (seq - c->rcv < (u32)c->rcap) c->state = RESET; return; }
     if (fl & 16) {
-        u32 acked = ack - tc.una;
-        if (acked && acked <= tc.nxt - tc.una) {
-            int k = acked < (u32)tc.tlen ? (int)acked : tc.tlen;    /* zbytek je FIN */
-            memmove(tc.tx, tc.tx + k, tc.tlen - k);
-            tc.tlen -= k;
-            tc.una = ack;
-            tc.timer = ticks;
-            tc.tries = 0;
-            tc.rto = 50;
+        u32 acked = ack - c->una;
+        if (acked && acked <= c->nxt - c->una) {
+            int k = acked < (u32)c->tlen ? (int)acked : c->tlen;    /* zbytek je FIN */
+            memmove(c->tx, c->tx + k, c->tlen - k);
+            c->tlen -= k;
+            c->una = ack;
+            c->timer = ticks;
+            c->tries = 0;
+            c->rto = 50;
         }
-        tc.wnd = g16(p + 14);
+        c->wnd = g16(p + 14);
     }
     if (n || (fl & 1)) {
-        int skip = tc.rcv - seq;                    /* kolik z toho uz mame */
-        if (skip >= 0 && skip <= n && !tc.peer_fin) {
-            int k = n - skip, room = RXBUF - tc.rcount;
+        c->got = true;
+        int skip = c->rcv - seq;                    /* kolik z toho uz mame */
+        if (skip >= 0 && skip <= n && !c->peer_fin) {
+            int k = n - skip, room = c->rcap - c->rcount;
             bool all = k <= room;
             if (!all) k = room;
-            for (int i = 0; i < k; i++) tc.rx[(tc.rhead + tc.rcount + i) % RXBUF] = d[skip + i];
-            tc.rcount += k;
-            tc.rcv += k;
-            if ((fl & 1) && all) { tc.rcv++; tc.peer_fin = true; }
+            for (int i = 0; i < k; i++) c->rx[(c->rhead + c->rcount + i) % c->rcap] = d[skip + i];
+            c->rcount += k;
+            c->rcv += k;
+            if ((fl & 1) && all) { c->rcv++; c->peer_fin = true; }
         }
-        tcp_out(16, tc.nxt, NULL, 0);               /* mimo poradi: zopakovat ACK, posle se znovu */
+        tcp_out(c, 16, c->nxt, NULL, 0);               /* mimo poradi: zopakovat ACK, posle se znovu */
     }
-    tcp_push();
+    tcp_push(c);
+}
+
+static int conn_read(Conn *c, void *buf, int max)
+{
+    int n = c->rcount < max ? c->rcount : max, first = c->rcap - c->rhead;
+    if (first > n) first = n;
+    memcpy(buf, c->rx + c->rhead, first);
+    memcpy((u8 *)buf + first, c->rx, n - first);
+    c->rhead = (c->rhead + n) % c->rcap;
+    c->rcount -= n;
+    if (c->starved && c->rcap - c->rcount >= c->rcap / 2 && c->state == ESTAB) tcp_out(c, 16, c->nxt, NULL, 0);  /* okno zase otevreno */
+    return n;
 }
 
 int tcp_connect(u32 ip, u16 port)
 {
     char b[16];
-    memset(&tc, 0, sizeof tc - sizeof tc.rx - sizeof tc.tx);
-    tc.rip = ip; tc.rport = port;
-    tc.lport = 49152 + rand32() % 16000;
-    tc.una = rand32();
-    tc.nxt = tc.una + 1;
-    tc.mss = 536;
-    tc.rto = 30;                                    /* prvni pokus casto jen zjisti MAC */
-    tc.timer = ticks;
-    tc.state = SYN_SENT;
-    tcp_out(2, tc.una, NULL, 0);
-    while (tc.state == SYN_SENT) if (!idle()) { tc.state = CLOSED; return E_NET; }
-    if (tc.state == ESTAB) return E_OK;
-    return fail(E_NET, tc.tries > 7 ? "Server %s neodpovídá (port %u)" : "Server %s odmítl spojení (port %u)", net_ipstr(ip, b), port);
+    Conn *c = &cl;
+    conn_init(c, ip, 49152 + rand32() % 16000, port);
+    c->state = SYN_SENT;
+    tcp_out(c, 2, c->una, NULL, 0);
+    while (c->state == SYN_SENT) if (!idle()) { c->state = CLOSED; return E_NET; }
+    if (c->state == ESTAB) return E_OK;
+    return fail(E_NET, c->tries > 7 ? "Server %s neodpovídá (port %u)" : "Server %s odmítl spojení (port %u)", net_ipstr(ip, b), port);
 }
 
 int tcp_send(const void *data, int len)
 {
+    Conn *c = &cl;
     const u8 *p = data;
     for (int done = 0; done < len;) {
-        if (tc.state != ESTAB) return fail(E_NET, "Spojení bylo přerušeno");
-        int n = TXBUF - tc.tlen;
+        if (c->state != ESTAB) return fail(E_NET, "Spojení bylo přerušeno");
+        int n = TXBUF - c->tlen;
         if (n > len - done) n = len - done;
-        if (n) { memcpy(tc.tx + tc.tlen, p + done, n); tc.tlen += n; done += n; tcp_push(); }
+        if (n) { memcpy(c->tx + c->tlen, p + done, n); c->tlen += n; done += n; tcp_push(c); }
         else if (!idle()) return E_NET;
     }
     return len;
@@ -411,33 +482,62 @@ int tcp_send(const void *data, int len)
 
 int tcp_recv(void *buf, int max)                    /* 0 = protistrana skoncila */
 {
+    Conn *c = &cl;
     u32 t = ticks;
-    while (!tc.rcount) {
-        if (tc.peer_fin) return 0;
-        if (tc.state != ESTAB) return fail(E_NET, "Spojení bylo přerušeno");
+    while (!c->rcount) {
+        if (c->peer_fin) return 0;
+        if (c->state != ESTAB) return fail(E_NET, "Spojení bylo přerušeno");
         if (ticks - t > 3000) return fail(E_NET, "Server přestal odpovídat (30 s)");
         if (!idle()) return E_NET;
     }
-    int n = tc.rcount < max ? tc.rcount : max, first = RXBUF - tc.rhead;
-    if (first > n) first = n;
-    memcpy(buf, tc.rx + tc.rhead, first);
-    memcpy((u8 *)buf + first, tc.rx, n - first);
-    tc.rhead = (tc.rhead + n) % RXBUF;
-    tc.rcount -= n;
-    if (tc.starved && RXBUF - tc.rcount >= RXBUF / 2 && tc.state == ESTAB) tcp_out(16, tc.nxt, NULL, 0);  /* okno zase otevreno */
-    return n;
+    return conn_read(c, buf, max);
 }
 
 void tcp_close(void)
 {
-    if (tc.state == ESTAB) {
+    Conn *c = &cl;
+    if (c->state == ESTAB) {
         u32 t = ticks;
-        tc.fin = true;
-        tcp_push();
-        while (tc.state == ESTAB && !(tc.fin_sent && tc.una == tc.nxt) && ticks - t < 100) { ui_idle(); cpu_idle(); }
-        if (tc.state == ESTAB && !tc.peer_fin) tcp_out(16 | 4, tc.nxt, NULL, 0);    /* zbytek uz nechceme */
+        c->fin = true;
+        tcp_push(c);
+        while (c->state == ESTAB && !(c->fin_sent && c->una == c->nxt) && ticks - t < 100) { ui_idle(); cpu_idle(); }
+        if (c->state == ESTAB && !c->peer_fin) tcp_out(c, 16 | 4, c->nxt, NULL, 0);    /* zbytek uz nechceme */
     }
-    tc.state = CLOSED;
+    c->state = CLOSED;
+}
+
+/* ---- strana serveru: nic z toho neceka ---- */
+void tcp_listen(u16 port)
+{
+    listen_port = port;
+    for (int i = 0; i < NSRV; i++) srv_abort(i);
+}
+
+bool srv_open(int i)  { return sv[i].state == ESTAB || sv[i].state == SYN_RCVD; }
+int  srv_space(int i) { return sv[i].state == ESTAB && !sv[i].fin ? TXBUF - sv[i].tlen : 0; }
+int  srv_read(int i, void *b, int max) { return sv[i].rcount ? conn_read(&sv[i], b, max) : 0; }
+bool srv_eof(int i)   { return sv[i].peer_fin && !sv[i].rcount; }
+
+void srv_write(int i, const void *b, int n)         /* n <= srv_space() */
+{
+    memcpy(sv[i].tx + sv[i].tlen, b, n);
+    sv[i].tlen += n;
+    tcp_push(&sv[i]);
+}
+
+void srv_close(int i) { sv[i].fin = true; tcp_push(&sv[i]); }
+
+bool srv_done(int i)                                /* po srv_close: vse odeslano a potvrzeno */
+{
+    Conn *c = &sv[i];
+    if (c->state != ESTAB) return true;
+    return c->fin_sent && c->una == c->nxt && c->peer_fin;
+}
+
+void srv_abort(int i)
+{
+    if (sv[i].state == ESTAB && !(sv[i].fin_sent && sv[i].una == sv[i].nxt && sv[i].peer_fin)) tcp_out(&sv[i], 16 | 4, sv[i].nxt, NULL, 0);
+    sv[i].state = CLOSED;
 }
 
 /* ---- prijem ---- */
@@ -472,7 +572,9 @@ void net_poll(void)
         REG(R_RDT) = rxi;
         rxi = (rxi + 1) % NRX;
     }
-    tcp_timer();
+    tcp_timer(&cl);
+    for (int i = 0; i < NSRV; i++) tcp_timer(&sv[i]);
+    web_poll();
     busy = false;
 }
 
@@ -505,12 +607,14 @@ static int dhcp_wait(u32 xid, int type, u8 *opt_out, u32 *yip)
     return 1;
 }
 
+bool net_quick;                                     /* pri startu neztracet cas opakovanim */
+
 static int dhcp(void)
 {
     u8 m[300], opt[24];
     u32 yip = 0;
     net.ip = net.mask = net.gw = net.dns = 0;
-    for (int tries = 0; tries < 4; tries++) {
+    for (int tries = 0; tries < (net_quick ? 1 : 4); tries++) {
         u32 xid = rand32();
         int r = 0;
         for (int phase = 0; phase < 2; phase++) {
@@ -553,12 +657,18 @@ int net_up(bool renew)
 {
     if (!present) return fail(E_NET, "Síťová karta nenalezena (podporována je Intel e1000)");
     if (!net_link()) return fail(E_NET, "Síťový kabel není připojen");
+    if (cfg.net_static) {
+        bool first = !net.ip;
+        net.ip = cfg.ip; net.mask = cfg.mask; net.gw = cfg.gw; net.dns = cfg.dns;
+        if (first) arp_send(1, net.ip, NULL);       /* ohlasit se siti */
+        return E_OK;
+    }
     if (net.ip && !renew && (int)(ticks - net.expires) < 0) return E_OK;
     return dhcp();
 }
 
 /* ---- DNS ---- */
-static bool parse_ip(const char *s, u32 *ip)
+bool net_parse_ip(const char *s, u32 *ip)
 {
     u32 r = 0;
     for (int i = 0; i < 4; i++) {
@@ -586,7 +696,7 @@ int net_resolve(const char *host, u32 *ip)
     static struct { char name[80]; u32 ip, when; } cache[8];
     static int slot;
     u8 q[300];
-    if (parse_ip(host, ip)) return net_up(false);
+    if (net_parse_ip(host, ip)) return net_up(false);
     int r = net_up(false), n = 12;
     if (r) return r;
     if (!strlen(host) || strlen(host) > 250) return fail(E_NET, "Neplatné jméno serveru");

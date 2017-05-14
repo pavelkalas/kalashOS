@@ -103,6 +103,7 @@ static void header_clock(void)
     DateTime t;
     char b[32];
     rtc_read(&t);
+    if (SCR_W > 108) v_text(SCR_W - 31, 0, web_running() ? "WWW" : "   ", 0x1A, BL_NONE);     /* server bezi */
     v_text(SCR_W - 26, 0, kbd_caps ? "CAPS" : "    ", 0x1E, BL_NONE);
     v_text(SCR_W - 21, 0, kbd_cz ? "CZ" : "US", 0x1B, BL_NONE);
     snprintf(b, sizeof b, " %02d.%02d.%d ", t.day, t.mon, t.year);
@@ -130,6 +131,8 @@ void ui_title(const char *title, const char *flag)
     strlcpy(h_flag, flag ? flag : "", sizeof h_flag);
     header_draw();
 }
+
+void ui_header_get(char *title, char *flag) { strlcpy(title, h_title, sizeof h_title); strlcpy(flag, h_flag, sizeof h_flag); }
 
 /* ---- paticka ---- */
 void ui_status(const char *status, u8 attr)
@@ -160,9 +163,12 @@ void ui_footer(const char *keys, const char *status, u8 attr)
     if (status) ui_status(status, attr);
 }
 
+void (*ui_idle_hook)(void);
+
 void ui_idle(void)
 {
     net_poll();
+    if (ui_idle_hook) { ui_idle_hook(); return; }
     static u32 last;
     static bool cz, caps;
     v_blink_tick();
@@ -312,3 +318,37 @@ static bool input(const char *title, const char *label, char *buf, int max, bool
 
 bool ui_input(const char *t, const char *l, char *b, int max)    { return input(t, l, b, max, false); }
 bool ui_password(const char *t, const char *l, char *b, int max) { return input(t, l, b, max, true); }
+
+int ui_menu(const char *title, const char **items, int n, int sel)
+{
+    int w = strlen(title) + 8, top = 0, k, rows = n < SCR_H - 10 ? n : SCR_H - 10;
+    for (int i = 0; i < n; i++) if ((int)strlen(items[i]) + 6 > w) w = strlen(items[i]) + 6;
+    if (w < 20) w = 20;
+    if (w > SCR_W - 10) w = SCR_W - 10;
+    int x = (SCR_W - w) / 2, y = (SCR_H - rows - 2) / 2;
+    if (sel < 0 || sel >= n) sel = 0;
+    ui_push();
+    v_cursor_show(false);
+    ui_window(x, y, w, rows + 2, 0x70, title, false);
+    do {
+        if (sel < top) top = sel;
+        if (sel >= top + rows) top = sel - rows + 1;
+        for (int i = 0; i < rows; i++) {
+            const char *s = items[top + i];
+            u8 c = top + i == sel ? 0x2F : 0x70;
+            v_fill(x + 1, y + 1 + i, w - 2, 1, ' ', c);
+            for (int j = 0; s[j] && j < w - 6; j++) v_put(x + 3 + j, y + 1 + i, s[j], c, BL_NONE);
+        }
+        if (top) v_put(x + w - 2, y + 1, 0x18, 0x70, BL_NONE);
+        if (top + rows < n) v_put(x + w - 2, y + rows, 0x19, 0x70, BL_NONE);
+        k = getkey();
+        if (k == KEY_UP) sel = sel ? sel - 1 : n - 1;
+        else if (k == KEY_DOWN) sel = (sel + 1) % n;
+        else if (k == KEY_HOME) sel = 0;
+        else if (k == KEY_END) sel = n - 1;
+        else if (k == KEY_PGUP) sel = sel > rows ? sel - rows : 0;
+        else if (k == KEY_PGDN) sel = sel + rows < n ? sel + rows : n - 1;
+    } while (k != KEY_ENTER && k != KEY_ESC && !kbd_break);
+    ui_pop();
+    return k == KEY_ENTER ? sel : -1;
+}

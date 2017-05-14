@@ -38,6 +38,17 @@ static void push(u16 k)
     if (n != qtail) { queue[qhead] = k; qhead = n; }
 }
 
+/* co by stejna klavesa napsala v druhem rozlozeni CZ/US */
+u8 kbd_other(u8 c)
+{
+    const char *n = kbd_cz ? cz_norm : us_norm, *s = kbd_cz ? cz_shift : us_shift;
+    for (int i = 0; i < 48; i++) {
+        if ((u8)n[i] == c) return (kbd_cz ? us_norm : cz_norm)[i];
+        if ((u8)s[i] == c) return (kbd_cz ? us_shift : cz_shift)[i];
+    }
+    return c;
+}
+
 static u8 compose(u8 acc, u8 c)
 {
     static const struct { char acc; const char *from, *to; } t[] = {
@@ -157,7 +168,16 @@ int getkey(void)
 {
     bool hook = key_wait_hook && !kbd_hit();
     if (hook) key_wait_hook(true);
+    u32 idle = ticks;
+    static bool locked;
     while (!kbd_hit()) {
+        if (cfg.autolock && !locked && !ui_idle_hook && ticks - idle > (u32)cfg.autolock * 6000) {
+            locked = true;                          /* necinnost: obrazovku po odemceni vrati auth_login() */
+            if (auth_enabled()) { log_event("INFO", "stanice uzamčena po nečinnosti"); auth_login(true); }
+            locked = false;
+            idle = ticks;
+            continue;
+        }
         if (want_reboot) reboot();                  /* az tady, ne uprostred zapisu na disk */
         ui_idle();
         cpu_idle();

@@ -3,7 +3,7 @@
 a nakonec overi disk nezavislymi nastroji (fsck.fat, mtools).
 Bezi v nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
 Pouziti: test.py boot.bin kernel.bin [adresar_pro_screenshoty [cast,cast,...]]"""
-import ast, hashlib, http.server, json, os, re, socket, ssl, subprocess, sys, tempfile, threading, time
+import ast, hashlib, http.client, http.server, json, os, re, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,14 +14,15 @@ NAMES = {' ': 'spc', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'brac
 
 
 class VM:
-    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00'):
+    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=()):
         self.tmp = tmp
-        self.w, self.h = (128, 48) if vga == 'std' else (80, 25)
+        self.w, self.h = size if vga == 'std' else (80, 25)
         sock = os.path.join(tmp, 'qmp')
         if os.path.exists(sock):
             os.unlink(sock)
         self.p = subprocess.Popen(['qemu-system-i386', '-m', '64', '-drive', f'file={img},format=raw,if=ide',
-                                   '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', 'user,id=n0', '-device', 'e1000,netdev=n0', '-display', 'none', '-vga', vga, '-no-reboot',
+                                   '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', 'e1000,netdev=n0', '-display', 'none',
+                                   '-vga', vga, '-no-reboot', *extra,
                                    '-qmp', f'unix:{sock},server,nowait'])
         for _ in range(100):
             try:
@@ -73,7 +74,7 @@ class VM:
         d = self.raw()[::2].decode('cp852')
         return '\n'.join(d[i:i + self.w].rstrip() for i in range(0, len(d), self.w))
 
-    def wait(self, text, timeout=15):
+    def wait(self, text, timeout=40):
         end = time.time() + timeout
         while time.time() < end:
             s = self.screen()
@@ -119,13 +120,12 @@ def mt(*a):
     return subprocess.run(a, check=True, capture_output=True, env={**os.environ, 'MTOOLSRC': '/dev/null'}).stdout
 
 
-def boot(img, tmp, shot=False, vga='std', rtc='2026-05-14T18:58:00'):
-    vm = VM(img, tmp, vga, rtc)
-    vm.wait('Stiskněte', 30)
+def boot(img, tmp, shot=False, vga='std', rtc='2026-05-14T18:58:00', **kw):
+    vm = VM(img, tmp, vga, rtc, **kw)
     if shot:
+        time.sleep(2.2)
         vm.shot('1-start')
-    vm.key('spc')
-    vm.wait('Vítejte!')
+    vm.wait('Vítejte!', 60)
     vm.wait('PŘIPRAVEN')
     return vm
 
@@ -147,8 +147,10 @@ def run_part(part):
                 pridej_skripty(img, tmp)
             if part in (priklady, priklady2, navod, navod_text, terminal, terminal_text):
                 pridej_priklady(img, tmp)
+            if part is server:
+                pridej_web(img, tmp)
             vm = boot(img, tmp, name == 'editor', 'cirrus' if part in TEXT else 'std',
-                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00')
+                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00', **(presmerovani() if part is server else {}))
             part(vm)
             vm.type('exit')
             try:
@@ -165,7 +167,8 @@ def run_part(part):
             if vm and vm.p.poll() is None:
                 print(vm.screen())
                 vm.shot('chyba-' + name)
-            return f'{name}: {type(e).__name__}: {e}'
+            radky = [x.lineno for x in traceback.extract_tb(e.__traceback__) if x.name not in ('wait', 'check')]
+            return f'{name} (radek {radky[-1]}): {type(e).__name__}: {e}'
         finally:
             if vm and vm.p.poll() is None:
                 vm.p.kill()
@@ -320,7 +323,9 @@ def adresare(vm):
     vm.type('cls\n')
     for i in range(70):
         vm.type(f'touch f{i}\n')
-    check('70 soubor' in vm.cmd('dir'), 'adresar roste pres vic clusteru')
+        if i % 10 == 9:                              # nepredbehnout pocitac
+            vm.wait(f'touch f{i}\n')
+    check('70 soubor' in vm.cmd('dir', '70 soubor'), 'adresar roste pres vic clusteru')
     vm.cmd('dir /p', 'Další stránka')
     vm.key('esc')
     vm.wait('PŘIPRAVEN')
@@ -397,11 +402,16 @@ def sprava(vm):
     vm.key('esc')
     check('Nejdřív' in vm.cmd('lock'), 'LOCK bez uctu odmitnut')
     vm.type('user add pavel\n')
-    for _ in range(2):
-        vm.wait('Heslo ')
-        vm.type('Tajne123\n')
-        time.sleep(.3)
-    vm.wait('Účet PAVEL vytvořen')
+    vm.wait('Nové heslo pro PAVEL')
+    vm.type('Tajne123\n')
+    vm.wait('Heslo znovu')
+    vm.type('Tajne123\n')
+    vm.wait('Účet vytvořen')
+    vm.type('user add druhy\n')
+    vm.wait('současné heslo (PAVEL)')
+    vm.type('nevim\n')
+    vm.wait('Nesprávné heslo')
+    check('DRUHY' not in vm.cmd('user'), 'dalsi ucet jen po zadani vlastniho hesla')
     vm.type('lock\n')
     vm.wait('Stanice je uzamčena')
     vm.type('Tajne123\n')
@@ -433,9 +443,7 @@ def prihlaseni(img, tmp):
         f.writelines(f'01.01.2026 00:00:00  INFO   TEST         zaznam {i:04}\r\n' for i in range(700))
     mt('mcopy', '-o', '-i', img, big, '::/SYSTEM/EVENTS.LOG')
     vm = VM(img, tmp)
-    vm.wait('Stiskněte', 30)
-    vm.key('spc')
-    vm.wait('Přihlaste se')
+    vm.wait('Přihlaste se', 60)
     vm.key('f12')
     vm.type('pavel\nspatne\n')
     vm.wait('Neplatné jméno')
@@ -453,6 +461,47 @@ def prihlaseni(img, tmp):
     check(ok and all(line.fullmatch(x) for x in log.split('\r\n')[:-1]), 'plny protokol se zkratil', log[:300])
     r = subprocess.run(['fsck.fat', '-n', img], capture_output=True, text=True)
     check(r.returncode == 0, 'fsck.fat po zkraceni protokolu', r.stdout)
+    return blokace(img, tmp)
+
+
+def zapis(img, tmp, name, text):
+    f = os.path.join(tmp, 'zapis')
+    with open(f, 'wb') as o:
+        o.write(text if isinstance(text, bytes) else text.replace('\n', '\r\n').encode('cp852'))
+    mt('mcopy', '-o', '-i', img, f, '::' + name)
+
+
+def blokace(img, tmp):
+    zapis(img, tmp, '/SYSTEM/SETTINGS.CFG', 'pokusy=3\nblokace=40\n')
+    vm = VM(img, tmp)
+    vm.wait('Přihlaste se', 60)
+    vm.key('f12')
+    vm.type('pavel\nx1\n')
+    for i in (2, 3):
+        vm.wait(f'zbývá pokusů: {4 - i}')
+        time.sleep(1.1)
+        vm.type(f'x{i}\n')
+    vm.wait('Příliš mnoho pokusů')
+    vm.shot('13-blokace')
+    vm.type('Tajne123\n')
+    time.sleep(1)
+    check('PŘIPRAVEN' not in vm.screen(), 'pri blokaci neprojde ani spravne heslo')
+    vm.quit()
+    vm = VM(img, tmp)                               # restart a F8 blokaci nezrusi ani nezkrati
+    time.sleep(1.5)
+    vm.key('f8')
+    s = vm.wait('Příliš mnoho pokusů', 60)
+    left = int(re.search(r'za 0:(\d\d)', s)[1])
+    check(30 < left <= 40, f'blokace trva i po restartu s F8 (zbyva {left} s)', s)
+    end = time.time() + 60                          # klavesnice zustala CZ, heslo vzniklo na US
+    while 'Příliš' in vm.screen() and time.time() < end:
+        time.sleep(.5)
+    vm.type('pavel\nTajne123\n')
+    s = vm.wait('PŘIPRAVEN')
+    check('3× špatné heslo' in s and 'Nouzový start' in s, 'po blokaci se jde prihlasit a system na pokusy upozorni', s)
+    s = vm.cmd('log')
+    check('přihlášení zablokováno na 40 s' in s, 'blokace je v protokolu', s)
+    return vm
 
 
 KS = {
@@ -766,7 +815,9 @@ def sit(vm):
     check(s.count('Odpověď') >= 2 or s.count('ms') >= 2, 'PING', s)
     vm.shot('26-ping')
     t = time.time()
-    s = vm.cmd(f'get {h}/velky.bin v.bin', None) and vm.wait('Uloženo do', 60)
+    vm.cmd(f'get {h}/velky.bin v.bin', 'velky.bin')
+    vm.wait('Uloženo do', 60)
+    s = vm.wait('PŘIPRAVEN')
     check('3 200 000' in s, f'GET 3,2 MB ({time.time() - t:.1f} s)', s)
     vm.cmd(f'get {h}/kusy kusy.txt', '6 011')
     s = vm.cmd(f'get {h}/presun p.txt', 'Uloženo')
@@ -979,6 +1030,8 @@ def navod(vm):
     vm.wait('VKLÁDÁNÍ')
     vm.keys('down', *['right'] * 7, 'f6')            # kurzor na "sub"
     vm.wait('návod')
+    vm.wait('Vrátí část textu.')
+    time.sleep(.3)
     s = right()
     check('sub(text, od, delka)' in s and 'záporné od' in s and 'print(sub(s, 0, 6)' in s, 'F6 otevre navod u slova pod kurzorem', s)
     check('\nx = 1\nprint(sub("abc", 1))' in left(), 'editor zustal vlevo', left())
@@ -1004,8 +1057,9 @@ def navod(vm):
     vm.type('# psani')
     vm.wait('# psani')
     vm.key('f9')
-    s = vm.wait('dospělý\n', 5)
-    check('\nbc\ndospělý\n' in s and 'návod' in s, 'vlozeny priklad jde rovnou spustit dole v terminalu', s)
+    vm.wait('dospělý\n', 5)
+    s = vm.wait('KalashScript - návod', 5)
+    check('\nbc\ndospělý\n' in s, 'vlozeny priklad jde rovnou spustit dole v terminalu', s)
     vm.keys('f6', 'f6')
     time.sleep(.3)
     check('návod' not in vm.screen(), 'F6 navod zavre', vm.screen())
@@ -1019,16 +1073,310 @@ def navod_text(vm):
     navod(vm)
 
 
-PARTS = [editor, soubory, adresare, commander, sprava, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, internet, terminal, terminal_text]
+def volny_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+VELKY = hashlib.sha512(b'kalash').digest() * 20000      # 1,28 MB
+
+
+def pridej_web(img, tmp):
+    zapis(img, tmp, '/WEB/VELKY.PNG', VELKY)
+    zapis(img, tmp, '/WEB/UTF.TXT', 'Žluťoučký kůň – „ahoj“'.encode())
+    mt('mmd', '-i', img, '::/WEB/POD')
+    zapis(img, tmp, '/WEB/POD/CAST.TXT', 'Příliš\n')
+
+
+def presmerovani():
+    global WWW
+    WWW = volny_port()
+    return {'net': f'user,id=n0,hostfwd=tcp:127.0.0.1:{WWW}-:80',
+            'extra': ('-fw_cfg', f'name=opt/kalash/host,string={WWW}:80:10.0.2.15')}
+
+
+def ziskej(url, method='GET', body=None):
+    c = http.client.HTTPConnection('127.0.0.1', WWW, timeout=20)
+    try:
+        c.request(method, url, body)
+        r = c.getresponse()
+        return r.status, r.read(), r.headers
+    finally:
+        c.close()
+
+
+def cislo():
+    return ziskej('/__kalash/zmeny')[1]
+
+
+def zmena(stare, timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cislo() != stare:
+            return True
+        time.sleep(.1)
+    return False
+
+
+def server(vm):
+    vm.key('f12')
+    s = vm.cmd('serve')
+    check('Server neběží' in s, 'SERVE bez serveru', s)
+    s = vm.cmd('serve \\web')
+    check(f'http://localhost:{WWW}/' in s and 'http://10.0.2.15' in s and 'WWW' in s.split('\n')[0], 'SERVE slozka', s)
+    st, b, h = ziskej('/')
+    t = b.decode()
+    check(st == 200 and 'Tahle stránka běží' in t and '__kalash/zmeny' in t and h['Content-Type'] == 'text/html; charset=utf-8'
+          and int(h['Content-Length']) == len(b), 'stranka v UTF-8 se skriptem', t)
+    check(cislo().decode() in t and '########' not in t, 'stranka zna sve cislo zmeny', t)
+    st, b, h = ziskej('/style.css?v=1')
+    check(st == 200 and h['Content-Type'].startswith('text/css') and b'<script' not in b and b'10203f' in b, 'CSS beze zmeny', b)
+    check(ziskej('/app.js')[2]['Content-Type'].startswith('text/javascript'), 'typ JS')
+    check(ziskej('/utf.txt')[1].decode() == 'Žluťoučký kůň – „ahoj“', 'soubor v UTF-8 zustane jak je')
+    check(ziskej('/index.html')[0] == 200, '.html najde .HTM')
+    t0 = time.time()
+    with ThreadPoolExecutor(6) as ex:
+        r = list(ex.map(lambda _: ziskej('/velky.png')[1] == VELKY, range(6)))
+    check(all(r), f'6 soubeznych stazeni po 1,28 MB ({7680 / (time.time() - t0):.0f} KB/s)', r)
+    st, b, h = ziskej('/', 'HEAD')
+    check(st == 200 and not b and int(h['Content-Length']) > 500, 'HEAD')
+    check(ziskej('/', 'POST', 'x=1')[0] == 405, 'POST odmitnut')
+    st, b, h = ziskej('/pod')
+    check(st == 301 and h['Location'] == '/pod/', 'slozka bez lomitka', h)
+    vm.type('ren \\web\\pod\\cast.txt ')
+    vm.keys('f12', '4', '8', 'f12')                  # čá na ceske klavesnici
+    vm.type('st.txt\n')
+    vm.wait('PŘIPRAVEN')
+    st, b, h = ziskej('/pod/')
+    check(st == 200 and 'ČÁST.TXT' in b.decode() and '%C4%8C%C3%81ST.TXT' in b.decode(), 'vypis slozky', b.decode())
+    check(ziskej('/pod/%C4%8D%C3%A1st.txt')[1].decode() == 'Příliš\r\n', 'soubor s diakritikou v nazvu')
+    check([ziskej(u)[0] for u in ('/nic.htm', '/../AUTOEXEC.BAT', '/%2e%2e/AUTOEXEC.BAT', '/..%5cAUTOEXEC.BAT', '/pod/../../README.TXT')] == [404, 403, 403, 400, 403],
+          'ven ze slozky se nejde dostat', [ziskej(u)[0] for u in ('/nic.htm', '/../AUTOEXEC.BAT', '/%2e%2e/AUTOEXEC.BAT', '/..%5cAUTOEXEC.BAT', '/pod/../../README.TXT')])
+
+    c = cislo()
+    time.sleep(1)
+    check(cislo() == c, 'bez zmeny se cislo nemeni')
+    vm.cmd('echo b { color: red; } >> \\web\\style.css')
+    check(zmena(c), 'zmena CSS se pozna')
+    ziskej('/')
+    c = cislo()
+    vm.type('edit \\web\\index.htm\n')
+    vm.wait('Uložit')
+    vm.type('x')
+    vm.key('f2')
+    check(zmena(c), 'zmena stejneho souboru z editoru se pozna')
+    check(ziskej('/')[1].startswith(b'x<!doctype'), 'server bezi i pri otevrenem editoru')
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+    c = cislo()
+    ziskej('/novy.htm')
+    vm.cmd('echo ahoj > \\web\\novy.htm')
+    check(zmena(c), 'chybejici stranka se obnovi, az soubor vznikne')
+
+    socks = [socket.create_connection(('127.0.0.1', WWW)) for _ in range(20)]
+    for k in socks:
+        k.sendall(b'GET / HT')
+    time.sleep(.5)
+    for k in socks:
+        k.close()
+    for _ in range(20):
+        try:
+            st = ziskej('/app.js')[0]
+            break
+        except OSError:
+            time.sleep(.5)
+    check(st == 200, 'po 20 rozdelanych spojenich server dal odpovida')
+    for junk in (b'\0\xff' * 3000, b'GET ' + b'/a' * 3000 + b' HTTP/1.1\r\n\r\n', b'GET\r\n\r\n', b'GET /%zz%00 HTTP/1.1\r\n\r\n'):
+        with socket.create_connection(('127.0.0.1', WWW), timeout=5) as k:
+            k.sendall(junk)
+            k.shutdown(socket.SHUT_WR)
+            try:
+                k.recv(100)
+            except OSError:
+                pass
+    check(ziskej('/app.js')[0] == 200, 'nesmyslne pozadavky server prezije')
+    s = vm.cmd('serve')
+    check('Poslední požadavky' in s and '404' in s, 'SERVE vypise stav', s)
+    vm.shot('20-serve')
+
+    vm.cmd('serve \\')
+    check([ziskej(u)[0] for u in ('/SYSTEM/', '/system/events.log', '/system./events.log', '/%53YSTEM/EVENTS.LOG', '/README.TXT')] == [403] * 4 + [200], 'SYSTEM se neposila')
+    check('SYSTEM' not in ziskej('/')[1].decode(), 'SYSTEM neni ve vypisu')
+    check('nesmí' in vm.cmd('serve \\system'), 'SYSTEM nejde zverejnit')
+    vm.cmd('serve \\web\\app.js')
+    check(b'getElementById' in ziskej('/')[1] and ziskej('/style.css')[0] == 404, 'jeden soubor')
+    s = vm.cmd('serve \\web 8000')
+    check('z PC zatím ne' in s and ':8000/' in s, 'jiny port, nez jaky je presmerovany', s)
+    check('Server zastaven' in vm.cmd('serve /stop'), 'SERVE /STOP')
+    try:
+        ziskej('/')
+        ok = False
+    except (OSError, http.client.HTTPException):
+        ok = True
+    check(ok, 'zastaveny server neodpovida')
+
+
+def nastaveni(vm):
+    vm.key('f12')
+    s = vm.cmd('dmesg')
+    check('spouštím terminál' in s and '[  OK  ] Síť je připravena' in s, 'DMESG', s)
+    vm.type('settings\n')
+    s = vm.wait('1024 x 768')
+    check('Nastavení systému' in s and 'NEULOŽENO' not in s, 'SETTINGS', s)
+    vm.keys('ret', 'ret')
+    vm.wait('Vlastní...')
+    vm.shot('21-rozliseni')
+    vm.keys('end', 'ret')
+    vm.wait('Šířka x výška')
+    vm.keys(*['backspace'] * 10)
+    vm.type('100x5\n')
+    vm.wait('Nejmenší je 640x400')
+    vm.keys('ret', 'ret', 'end', 'ret')
+    vm.wait('Šířka x výška')
+    vm.keys(*['backspace'] * 10)
+    vm.type('1200x900\n')
+    s = vm.wait('1200 x 900')
+    check('NEULOŽENO' in s, 'vlastni rozliseni', s)
+    vm.keys('esc', 'down', 'ret')
+    vm.wait('Automaticky (DHCP)')
+    vm.keys('down', 'ret')
+    vm.wait('Nejdřív přepněte')
+    vm.keys('ret', 'up', 'right')
+    vm.wait('Ručně')
+    for i, ip in enumerate(('192.168.50.7', '255.255.255.0', '10.9.9.9', '1.1.1.1')):
+        vm.keys('down', 'ret')
+        vm.wait('Čtyři čísla')
+        vm.keys(*['backspace'] * 15)
+        vm.type(ip + '\n')
+        vm.wait(ip)
+    vm.key('f2')
+    vm.wait('není ve stejné síti')
+    vm.keys('ret', 'up', 'ret')
+    vm.wait('Čtyři čísla')
+    vm.keys(*['backspace'] * 15)
+    vm.type('192.168.50.1\n')
+    vm.wait('192.168.50.1 ')
+    vm.shot('22-sit')
+    vm.keys('esc', 'down', 'ret', 'ret')              # HTTP server po startu
+    vm.shot('23-web')
+    vm.keys('esc', 'down', 'ret', 'ret')              # novy uzivatel
+    vm.wait('Jméno (písmena')
+    vm.type('eva\n')
+    vm.wait('Nové heslo pro EVA')
+    vm.type('abc\n')
+    vm.wait('aspoň 4 znaků')
+    vm.keys('ret', 'ret')
+    vm.type('eva\n')
+    vm.wait('Nové heslo pro EVA')
+    vm.type('Heslo-1\n')
+    vm.wait('Heslo znovu')
+    vm.type('Heslo-1\n')
+    vm.wait('Účet je vytvořený')
+    vm.key('ret')
+    s = vm.wait('přihlášen')
+    check('EVA' in s, 'novy uzivatel v SETTINGS', s)
+    vm.shot('24-uzivatele')
+    vm.keys('home', 'up', 'down', 'ret')              # zmena hesla prvniho uctu
+    vm.wait('současné heslo (EVA)')
+    vm.type('Heslo-1\n')
+    for w in ('Nové heslo pro EVA', 'Heslo znovu'):
+        vm.wait(w)
+        vm.type('Heslo-2\n')
+    vm.wait('Heslo je změněné')
+    vm.keys('ret', 'esc', 'down', 'ret')
+    vm.wait('Pokusů před')
+    vm.shot('25-zabezpeceni')
+    vm.keys('down', 'down', 'right')                 # zamek po 1 minute
+    vm.keys('esc', 'down', 'ret', 'right')
+    vm.wait('Podrobný výpis')
+    vm.shot('26-start')
+    vm.key('f2')
+    vm.wait('Změny se projeví')
+    vm.keys('right', 'ret')
+    vm.wait('PŘIPRAVEN')
+    s = vm.cmd('type \\system\\settings.cfg')
+    check(all(x in s for x in ('obraz_sirka=1200', 'sit_rucne=1', 'ip=192.168.50.7', 'brana=192.168.50.1', 'web_start=1', 'zamek_minut=1', 'start=1')),
+          'soubor s nastavenim', s)
+
+
+def po_restartu(img, tmp):
+    global WWW2
+    WWW2 = volny_port()
+    host = f'{WWW2}:80:192.168.50.7'
+    kw = {'net': f'user,id=n0,net=192.168.50.7/255.255.255.0,host=192.168.50.1,dhcpstart=192.168.50.7,hostfwd=tcp:127.0.0.1:{WWW2}-:80',
+          'extra': ('-fw_cfg', 'name=opt/kalash/host,string=' + host, '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04')}
+    vm = VM(img, tmp, size=(150, 56), **kw)
+    for i in range(400):                             # podrobny vypis pri startu
+        s = vm.screen()
+        if 'e1000' in s and 'kernel' in s:
+            vm.shot('27-vypis')
+            break
+        time.sleep(.03)
+    s = vm.wait('Přihlaste se', 60)
+    vm.shot('28-login')
+    vm.key('f12')
+    vm.type('eva\nHeslo-2\n')
+    vm.wait('Vítejte!')
+    vm.key('f12')
+    s = vm.cmd('net')
+    check('192.168.50.7' in s and '192.168.50.1' in s and '1.1.1.1' in s, 'rozliseni 1200x900 a pevna adresa', s)
+    s = vm.cmd('ping 192.168.50.1 1', '1')
+    c = http.client.HTTPConnection('127.0.0.1', WWW2, timeout=20)
+    c.request('GET', '/')
+    check('Tahle stránka' in c.getresponse().read().decode(), 'server se spustil po startu na pevne adrese')
+    vm.shot('29-1200x900')
+    vm.type('dir')
+    vm.wait('Stanice je uzamčena', 80)
+    vm.shot('30-zamek')
+    vm.type('Heslo-2\n')
+    s = vm.wait('PŘIPRAVEN')
+    check(s.rstrip().count('>dir') and 'EVA' not in s.split('\n')[24], 'zamek po necinnosti vrati rozepsany radek', s)
+    vm.key('ret')
+    vm.wait('AUTOEXEC')
+
+    vm.type('settings\n')                           # zmena site: spoustec musi QEMU pustit znovu
+    vm.wait('Nastavení systému')
+    vm.keys('down', 'ret', 'left')
+    vm.wait('Automaticky')
+    vm.key('f2')
+    vm.wait('Změny se projeví')
+    try:
+        vm.key('ret')
+    except (OSError, ValueError):
+        pass
+    check(vm.p.wait(timeout=15) == 99, 'restart po zmene site preda spoustecimu skriptu stav 99')
+
+    vm = VM(img, tmp)                                # F8: vychozi rozliseni, hesla dal plati
+    time.sleep(1)
+    for _ in range(20):
+        vm.key('f8')
+        time.sleep(.2)
+    vm.wait('Přihlaste se', 30)
+    vm.key('f12')
+    vm.type('eva\nHeslo-2\n')
+    s = vm.wait('Nouzový start')
+    check('Vítejte!' not in s, 'F8 spusti system s vychozim nastavenim', s)
+    vm.cmd('user del eva', 'poslední účet')
+    vm.key('ret')
+    vm.wait('současné heslo')
+    vm.type('Heslo-2\n')
+    vm.wait('Účet smazán')
+    check('EVA' not in vm.cmd('user').split('\n', 1)[1], 'smazani uctu')
+    return vm
+
+
+PARTS = [nastaveni, sprava, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
+         jazyk2, ukazky, sit, internet, terminal, terminal_text,
+         server]
 TEXT = [textovy_rezim, navod_text, terminal_text]
-AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene}
+AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu}
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()
 webtmp = tempfile.TemporaryDirectory()
 WEB = web(webtmp.name)[0]
-with ThreadPoolExecutor(max(1, min(len(PARTS), (os.cpu_count() or 2) * 3 // 2))) as ex:
+with ThreadPoolExecutor(max(1, min(len(PARTS), os.cpu_count() or 2))) as ex:
     errors = [e for e in ex.map(run_part, PARTS) if e]
 for e in errors:
     print('SELHALO', e)

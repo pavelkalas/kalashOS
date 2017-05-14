@@ -1,5 +1,7 @@
 /* Uzivatelske ucty, prihlaseni a zamek obrazovky.
  * Hesla: SHA-256(sul + heslo), dale 4096x SHA-256(predchozi + sul).
+ * Po nekolika spatnych heslech se prihlaseni zablokuje na cas, ktery se zdvojnasobuje.
+ * Stav je v souboru, takze ho restart nevynuluje. Vsechny ucty maji stejna prava.
  * Chrani pristup ke konzoli; data na disku sifrovana nejsou. */
 #include "kernel.h"
 
@@ -11,6 +13,7 @@ typedef struct { char name[13], salt[17], hash[65]; } User;
 static User users[MAXU];
 static int  nusers;
 char auth_user[13] = "ADMIN";
+char auth_notice[100];
 
 /* ---- SHA-256 (zpravy do 119 bajtu staci) ---- */
 static u32 ror(u32 x, int n) { return x >> n | x << (32 - n); }
@@ -119,21 +122,117 @@ static bool verify(const char *name, const char *pw)
     return u && !strcmp(hex, u->hash);
 }
 
-static bool new_password(User *u)
+static const char *new_password(User *u)
 {
-    char a[33] = "", b[33] = "";
-    DateTime t;
-    if (!ui_password("Nové heslo", "Heslo (4 až 32 znaků):", a, sizeof a)) return false;
-    if (strlen(a) < 4) { ui_msg("Nové heslo", "Heslo musí mít aspoň 4 znaky.", true); return false; }
-    if (!ui_password("Nové heslo", "Heslo znovu pro kontrolu:", b, sizeof b)) return false;
-    if (strcmp(a, b)) { ui_msg("Nové heslo", "Hesla se neshodují.", true); return false; }
-    rtc_read(&t);
-    outb(0x43, 0);                                  /* okamzity stav casovace jako nahoda */
-    u32 r = inb(0x40);
-    r |= inb(0x40) << 8;
-    snprintf(u->salt, sizeof u->salt, "%08x%08x", ticks ^ r << 16, (t.day * 86400 + t.hour * 3600 + t.min * 60 + t.sec) * 7919 + r);
+    static char e[60];
+    char a[33] = "", b[33] = "", label[48];
+    snprintf(label, sizeof label, "Nové heslo pro %s (%d až 32 znaků):", u->name, cfg.min_pass);
+    if (!ui_password("Nové heslo", label, a, sizeof a)) return "";
+    if ((int)strlen(a) < cfg.min_pass) { snprintf(e, sizeof e, "Heslo musí mít aspoň %d znaků.", cfg.min_pass); return e; }
+    if (!ui_password("Nové heslo", "Heslo znovu pro kontrolu:", b, sizeof b)) return "";
+    if (strcmp(a, b)) return "Hesla se neshodují.";
+    snprintf(u->salt, sizeof u->salt, "%08x%08x", rand32(), rand32());
     hash_password(u->salt, a, u->hash);
-    return true;
+    memset(a, 0, sizeof a);
+    memset(b, 0, sizeof b);
+    return NULL;
+}
+
+/* ---- ochrana proti zkouseni hesel ---- */
+#define LOCK_PATH "\\SYSTEM\\LOCKOUT.CFG"
+static int fails;                                   /* spatnych hesel v rade */
+static u32 until;                                   /* do kdy je zablokovano (sekundy) */
+
+static u32 now_secs(void)
+{
+    DateTime t;
+    rtc_read(&t);
+    int y = t.year, m = t.mon;
+    if (m < 3) { y--; m += 12; }
+    u32 days = 365 * (y - 2000) + (y - 2000) / 4 + (153 * (m - 3) + 2) / 5 + t.day;
+    return days * 86400 + t.hour * 3600 + t.min * 60 + t.sec;
+}
+
+static u32 lock_time(void)                          /* delka blokace podle poctu pokusu */
+{
+    if (fails < cfg.tries) return 0;
+    u32 s = cfg.lock_secs;
+    for (int i = cfg.tries; i < fails && s < 3600; i++) s *= 2;
+    return s < 3600 ? s : 3600;
+}
+
+static void lock_save(void)
+{
+    char b[40];
+    if (!fails) { fs_delete(LOCK_PATH); return; }
+    sys_write(LOCK_PATH, b, snprintf(b, sizeof b, "%d %u\r\n", fails, until));
+}
+
+static void lock_load(void)
+{
+    char b[40];
+    Ent e;
+    fails = until = 0;
+    if (fs_stat(LOCK_PATH, &e)) return;
+    int n = fs_read(&e, 0, b, sizeof b - 1);
+    if (n < 0) return;
+    b[n] = 0;
+    const char *p = b;
+    int f = parse_int(&p);
+    if (f < 0) return;
+    fails = f;
+    if (*p == ' ') p++;
+    for (; isdig(*p); p++) until = until * 10 + (*p - '0');      /* parse_int() bere jen mala cisla */
+    u32 most = now_secs() + lock_time();
+    if (until > most) { until = most; lock_save(); }            /* nekdo posunul hodiny */
+}
+
+/* overi heslo a spocita neuspechy; -1 = spatne, 0 = dobre, > 0 = jeste tolik sekund blokovano */
+static int try_password(const char *name, const char *pw)
+{
+    lock_load();
+    u32 now = now_secs();
+    if (until > now) return until - now;
+    char other[33];                                 /* heslo zalozene pri prepnute klavesnici CZ/US */
+    strlcpy(other, pw, sizeof other);
+    for (char *p = other; *p; p++) *p = kbd_other(*p);
+    bool ok = verify(name, pw);
+    ok |= verify(name, other);
+    memset(other, 0, sizeof other);
+    if (ok) {
+        if (fails) snprintf(auth_notice, sizeof auth_notice, "Od posledního přihlášení: %d× špatné heslo. Podrobnosti ukáže LOG.", fails);
+        fails = until = 0;
+        lock_save();
+        return 0;
+    }
+    fails++;
+    u32 t = lock_time();
+    until = t ? now + t : 0;
+    lock_save();
+    log_event("WARN", "neúspěšné přihlášení: %s (%d. v řadě)", name, fails);
+    if (t) log_event("WARN", "přihlášení zablokováno na %u s", t);
+    return -1;
+}
+
+/* pred zasahem do uctu musi prihlaseny uzivatel zadat svoje heslo */
+static const char *confirm_self(void)
+{
+    static char e[60];
+    char pw[33] = "", label[48];
+    if (!nusers) return NULL;
+    snprintf(label, sizeof label, "Vaše současné heslo (%s):", auth_user);
+    if (!ui_password("Ověření", label, pw, sizeof pw)) return "";
+    int r = try_password(auth_user, pw);
+    memset(pw, 0, sizeof pw);
+    auth_notice[0] = 0;
+    if (r > 0) { snprintf(e, sizeof e, "Příliš mnoho pokusů. Zkuste to za %d s.", r); return e; }
+    return r ? "Nesprávné heslo." : NULL;
+}
+
+const char *auth_name(int i)
+{
+    if (!i) users_load();
+    return i < nusers ? users[i].name : NULL;
 }
 
 bool auth_enabled(void) { users_load(); return nusers > 0; }
@@ -146,108 +245,141 @@ void auth_list(void)
         kprintf(" %-14s%s\n", users[i].name, strcmp(users[i].name, auth_user) ? "" : "(přihlášen)");
 }
 
-void auth_add(const char *name)
+const char *auth_add(const char *name)
 {
     int len = strlen(name);
+    const char *e;
     users_load();
     for (int i = 0; i < len; i++)
         if (!isdig(name[i]) && name[i] != '_' && !(toup(name[i]) >= 'A' && toup(name[i]) <= 'Z')) len = 99;
-    if (!len || len > 12) { kerr("Jméno: 1-12 znaků, jen písmena bez diakritiky, číslice a _\n"); return; }
-    if (user_find(name)) { kerr("Účet %s už existuje\n", name); return; }
-    if (nusers >= MAXU) { kerr("Nejvýše %d účtů\n", MAXU); return; }
+    if (!len || len > 12) return "Jméno: 1-12 znaků, jen písmena bez diakritiky, číslice a _";
+    if (user_find(name)) return "Tento účet už existuje.";
+    if (nusers >= MAXU) return "Víc než 16 účtů založit nejde.";
+    if ((e = confirm_self())) return e;
     User *u = &users[nusers];
     strlcpy(u->name, name, sizeof u->name);
     strupr(u->name);
-    if (!new_password(u)) { kerr("Účet nebyl vytvořen\n"); return; }
+    if ((e = new_password(u))) return e;
     nusers++;
     int r = users_save();
-    if (r) { kerr("Chyba: %s\n", fs_error(r)); return; }
+    if (r) return fs_error(r);
     log_event("AUDIT", "vytvořen účet %s", u->name);
     if (nusers == 1) strlcpy(auth_user, u->name, sizeof auth_user);
-    kprintf("Účet %s vytvořen. Při startu se bude vyžadovat přihlášení.\n", u->name);
+    return NULL;
 }
 
-void auth_del(const char *name)
+const char *auth_del(const char *name)
 {
+    char gone[13];
+    const char *e;
     users_load();
     User *u = user_find(name);
-    if (!u) { kerr("Účet %s neexistuje\n", name); return; }
-    if (nusers > 1 && !strcmp(u->name, auth_user)) { kerr("Nelze smazat přihlášeného uživatele\n"); return; }
+    if (!u) return "Takový účet neexistuje.";
+    if (nusers > 1 && !strcmp(u->name, auth_user)) return "Přihlášeného uživatele smazat nejde.";
+    strlcpy(gone, u->name, sizeof gone);
     if (ui_ask("Smazat účet", nusers == 1 ? "Je to poslední účet, přihlašování se vypne.\nPokračovat?"
-                                          : "Opravdu účet smazat?", "Ano|Ne", true) != 0) return;
+                                          : "Opravdu účet smazat?", "Ano|Ne", true) != 0) return "";
+    if ((e = confirm_self())) return e;
     memmove(u, u + 1, (users + nusers - (u + 1)) * sizeof *u);
     nusers--;
     int r = users_save();
-    if (r) { kerr("Chyba: %s\n", fs_error(r)); return; }
-    log_event("AUDIT", "smazán účet %s", name);
-    kprintf("Účet smazán\n");
+    if (r) return fs_error(r);
+    log_event("AUDIT", "smazán účet %s", gone);
+    return NULL;
 }
 
-void auth_passwd(const char *name)
+const char *auth_passwd(const char *name)
 {
-    char old[33] = "";
+    const char *e;
     users_load();
     User *u = user_find(name);
-    if (!u) { kerr("Účet %s neexistuje. Nový: USER ADD jméno\n", name); return; }
-    if (!ui_password("Změna hesla", "Současné heslo:", old, sizeof old)) return;
-    if (!verify(u->name, old)) {
-        log_event("WARN", "změna hesla %s: špatné heslo", u->name);
-        kerr("Nesprávné heslo\n");
-        return;
-    }
-    if (!new_password(u)) return;
+    if (!u) return "Takový účet neexistuje. Nový založí USER ADD jméno.";
+    if ((e = confirm_self())) return e;
+    User n = *u;
+    if ((e = new_password(&n))) return e;
+    *u = n;
     int r = users_save();
-    if (r) { kerr("Chyba: %s\n", fs_error(r)); return; }
+    if (r) return fs_error(r);
     log_event("AUDIT", "změněno heslo %s", u->name);
-    kprintf("Heslo změněno\n");
+    return NULL;
 }
 
 /* prihlasovaci obrazovka; bez uctu hned skonci */
 void auth_login(bool lock)
 {
     static Screen saved;
-    char name[13] = "", pw[33] = "";
+    char name[13] = "", pw[33] = "", title[160], flag[24], b[60];
     LineEd l[2];
-    int f = 0, tries = 0;
+    int f = 0;
+    void (*hook)(bool) = key_wait_hook;
     if (!auth_enabled()) return;
+    key_wait_hook = NULL;
     v_save(&saved);
-    int x = (SCR_W - 44) / 2, y = (SCR_H - 13) / 2;
+    ui_header_get(title, flag);
+    int x = (SCR_W - 48) / 2, y = (SCR_H - 13) / 2;
     ui_scroll_clear();
-    v_fill(0, 1, SCR_W, SCR_H - 2, '░', 0x18);
+    v_fill(0, 1, SCR_W, SCR_H - 2, ' ', 0x07);
     ui_title(lock ? "Stanice je uzamčena" : "Přihlášení", lock ? " ZAMČENO " : NULL);
-    ui_footer("Enter Přihlásit|Tab Další pole|F12 CZ/US", lock ? "ZAMČENO" : "PŘIHLÁŠENÍ", lock ? 0x4F : 0x2F);
-    ui_window(x, y, 44, 13, 0x70, OS_NAME " " OS_EDITION, false);
-    v_text(x + 3, y + 2, lock ? "Odemkněte stanici svým účtem." : "Přihlaste se ke svému účtu.", 0x70, BL_NONE);
-    v_text(x + 3, y + 4, "Uživatel:", 0x70, BL_NONE);
-    v_text(x + 3, y + 6, "Heslo:", 0x70, BL_NONE);
+    ui_footer("Enter Přihlásit|Tab Další pole|F9 Restart|F10 Vypnout|F12 CZ/US", lock ? "ZAMČENO" : "PŘIHLÁŠENÍ", lock ? 0x4F : 0x2F);
+    ui_window(x, y, 48, 13, 0x1F, OS_NAME " " OS_EDITION, false);
+    v_text(x + 4, y + 2, lock ? "Odemkněte stanici svým účtem." : "Přihlaste se ke svému účtu.", 0x1B, BL_NONE);
+    v_text(x + 4, y + 5, "Uživatel", 0x1F, BL_NONE);
+    v_text(x + 4, y + 7, "Heslo", 0x1F, BL_NONE);
     if (lock) { strlcpy(name, auth_user, sizeof name); f = 1; }
     le_init(&l[0], name, sizeof name);
     le_init(&l[1], pw, sizeof pw);
     l[1].mask = true;
-    v_cursor_show(true);
+    lock_load();
     for (;;) {
-        le_draw(&l[!f], x + 14, !f ? y + 6 : y + 4, 26, 0x07);
-        le_draw(&l[f], x + 14, f ? y + 6 : y + 4, 26, 0x1F);
+        u32 now = now_secs(), shown = 0;
+        while (until > (now = now_secs())) {        /* zablokovano: jen odpocet */
+            u32 left = until - now;
+            if (left != shown) {
+                shown = left;
+                v_cursor_show(false);
+                snprintf(b, sizeof b, "Příliš mnoho pokusů, zkuste to za %u:%02u ", left / 60, left % 60);
+                v_fill(x + 2, y + 10, 44, 1, ' ', 0x1F);
+                v_text(x + 4, y + 10, b, 0x1C, BL_NONE);
+            }
+            while (kbd_hit()) {
+                int k = getkey();
+                if (k == KEY_F9) reboot();
+                if (k == KEY_F10) poweroff();
+            }
+            ui_idle();
+            cpu_idle();
+        }
+        if (shown) v_fill(x + 2, y + 10, 44, 1, ' ', 0x1F);
+        le_draw(&l[!f], x + 15, !f ? y + 7 : y + 5, 28, 0x07);
+        le_draw(&l[f], x + 15, f ? y + 7 : y + 5, 28, 0x30);
+        v_cursor_show(true);
         int k = getkey();
+        if (k == KEY_F9) reboot();
+        if (k == KEY_F10) { log_event("INFO", "vypnutí systému"); poweroff(); }
         if (k == KEY_TAB || k == KEY_UP || k == KEY_DOWN) { f = !f; continue; }
         if (k == KEY_ENTER && !f) { f = 1; continue; }
         if (k != KEY_ENTER) { le_key(&l[f], k); continue; }
 
-        v_fill(x + 2, y + 9, 40, 1, ' ', 0x70);
-        v_text(x + 3, y + 9, "Ověřuji...", 0x78, BL_NONE);
-        bool ok = verify(name, pw);
+        v_fill(x + 2, y + 10, 44, 1, ' ', 0x1F);
+        v_text(x + 4, y + 10, "Ověřuji...", 0x17, BL_NONE);
+        int r = try_password(name, pw);
         memset(pw, 0, sizeof pw);
         le_init(&l[1], pw, sizeof pw);
-        if (ok) break;
-        tries++;
-        log_event("WARN", "neúspěšné přihlášení: %s", name);
-        v_text(x + 3, y + 9, "Neplatné jméno nebo heslo", 0x74, BL_HIDE);
-        u32 s = ticks, wait = tries < 10 ? tries * 50 : 500;    /* zpomalit hadani */
-        while (ticks - s < wait) { ui_idle(); cpu_idle(); }
+        l[1].mask = true;
+        if (!r) break;
+        if (r > 0) continue;
+        v_fill(x + 2, y + 10, 44, 1, ' ', 0x1F);
+        int left = cfg.tries - fails;
+        snprintf(b, sizeof b, left > 0 && left < 3 ? "Neplatné jméno nebo heslo, zbývá pokusů: %d" : "Neplatné jméno nebo heslo", left);
+        v_text(x + 4, y + 10, b, 0x1C, BL_NONE);
+        u32 s = ticks;                              /* kratka pauza i pred zablokovanim */
+        while (ticks - s < 100) { ui_idle(); cpu_idle(); }
         kbd_flush();
     }
     strlcpy(auth_user, user_find(name)->name, sizeof auth_user);
+    if (title[0]) ui_title(title, flag);
     v_restore(&saved);
+    key_wait_hook = hook;
     kbd_break = false;
     log_event("INFO", lock ? "stanice odemčena" : "přihlášení");
 }

@@ -4,7 +4,6 @@
  * Texty, pole a mapy maji pocitadlo odkazu. Pamet je ze spolecneho bloku, ktery se po
  * skonceni nejvyssiho skriptu cely zahodi, takze chyba (longjmp) nic neztrati. */
 #include "kernel.h"
-#include "cp852.inc"
 
 /* ---- pamet: bloky velikosti 2^k ---- */
 #define POOL (8u * 1024 * 1024)
@@ -1730,41 +1729,15 @@ static V f_menu(ARGS)                               /* vraci index, Esc = -1 */
     (void)n;
     Str *t = T(a, 0);
     Arr *l = L(a, 1);
-    int w = t->len + 8, sel = 0, top = 0, k;
     if (!l->n) die("menu: prázdná nabídka");
     V items = varr(l->n);
-    for (int i = 0; i < l->n; i++) {
-        apush(items.a, tostr(l->v[i], 0));
-        if (items.a->v[i].s->len + 6 > w) w = items.a->v[i].s->len + 6;
-    }
-    w = clamp(w, 20, SCR_W - 10);
-    int rows = clamp(l->n, 1, SCR_H - 10), x = (SCR_W - w) / 2, y = (SCR_H - rows - 2) / 2;
-    ui_push();
-    v_cursor_show(false);
-    ui_window(x, y, w, rows + 2, 0x70, t->d, false);
-    do {
-        if (sel < top) top = sel;
-        if (sel >= top + rows) top = sel - rows + 1;
-        for (int i = 0; i < rows; i++) {
-            Str *s = items.a->v[top + i].s;
-            u8 c = top + i == sel ? 0x2F : 0x70;
-            v_fill(x + 1, y + 1 + i, w - 2, 1, ' ', c);
-            for (int j = 0; j < s->len && j < w - 6; j++) v_put(x + 3 + j, y + 1 + i, s->d[j], c, BL_NONE);
-        }
-        if (top) v_put(x + w - 2, y + 1, 0x18, 0x70, BL_NONE);
-        if (top + rows < l->n) v_put(x + w - 2, y + rows, 0x19, 0x70, BL_NONE);
-        k = getkey();
-        if (k == KEY_UP) sel = sel ? sel - 1 : l->n - 1;
-        else if (k == KEY_DOWN) sel = (sel + 1) % l->n;
-        else if (k == KEY_HOME) sel = 0;
-        else if (k == KEY_END) sel = l->n - 1;
-        else if (k == KEY_PGUP) sel = sel > rows ? sel - rows : 0;
-        else if (k == KEY_PGDN) sel = sel + rows < l->n ? sel + rows : l->n - 1;
-    } while (k != KEY_ENTER && k != KEY_ESC && !kbd_break);
-    ui_pop();
+    const char **p = mem(l->n * sizeof *p);
+    for (int i = 0; i < l->n; i++) { apush(items.a, tostr(l->v[i], 0)); p[i] = items.a->v[i].s->d; }
+    int r = ui_menu(t->d, p, l->n, 0);
+    mfree(p);
     drop(items);
     tick();
-    return vint(k == KEY_ENTER ? sel : -1);
+    return vint(r);
 }
 
 static void mput(V m, const char *k, V v) { V s = vstr(k); mset(m.m, s.s, v); drop(s); }
@@ -1785,24 +1758,9 @@ static V f_now(ARGS)
 /* ---- UTF-8 <-> CP852: svet venku mluvi UTF-8 ---- */
 static void put_uni(Buf *b, u32 u)
 {
-    char c = '?';
-    if (u < 128) c = u;
-    else if (u == 0x2013 || u == 0x2014) c = '-';
-    else if (u >= 0x2018 && u <= 0x201A) c = '\'';
-    else if (u >= 0x201C && u <= 0x201F) c = '"';
-    else if (u == 0x2026) { bput(b, "...", 3); return; }
-    else if (u == 0xFEFF) return;                   /* BOM */
-    else for (int i = 0; i < 128; i++) if (cp852[i] == u) c = 128 + i;
-    bput(b, &c, 1);
-}
-
-static int utf8_char(const u8 *p, int n, u32 *u)    /* delka znaku, 0 = neplatny */
-{
-    int k = p[0] < 0x80 ? 1 : p[0] >= 0xC2 && p[0] < 0xE0 ? 2 : p[0] >= 0xE0 && p[0] < 0xF0 ? 3 : p[0] >= 0xF0 && p[0] < 0xF5 ? 4 : 0;
-    if (!k || k > n) return 0;
-    *u = k == 1 ? p[0] : p[0] & (0x7F >> k);
-    for (int i = 1; i < k; i++) { if ((p[i] & 0xC0) != 0x80) return 0; *u = *u << 6 | (p[i] & 0x3F); }
-    return k;
+    char c = uni_to_852(u);
+    if (u == 0x2026) bput(b, "...", 3);
+    else if (u != 0xFEFF) bput(b, &c, 1);           /* BOM vynechat */
 }
 
 static V from_utf8(const char *s, int n)            /* co neni UTF-8, zustane beze zmeny */
@@ -1824,12 +1782,8 @@ static V to_utf8(const Str *s)
 {
     Buf b = { 0 };
     for (int i = 0; i < s->len; i++) {
-        u8 c = s->d[i];
-        u32 u = c < 128 ? c : cp852[c - 128];
-        char o[3] = { u, 0, 0 };
-        int k = 1;
-        if (u >= 0x800) { o[0] = 0xE0 | u >> 12; o[1] = 0x80 | (u >> 6 & 63); o[2] = 0x80 | (u & 63); k = 3; }
-        else if (u >= 128) { o[0] = 0xC0 | u >> 6; o[1] = 0x80 | (u & 63); k = 2; }
+        char o[3];
+        int k = utf8_put(s->d[i], o);
         bput(&b, o, k);
     }
     return bdone(&b);

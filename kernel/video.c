@@ -1,11 +1,10 @@
-/* Obraz: 1024x768 (Bochs/QEMU VBE) s vlastnim vykreslovanim pisma, nebo VGA text
+/* Obraz: volitelne rozliseni (Bochs/QEMU VBE) s vlastnim vykreslovanim pisma, nebo VGA text
  * 80x25. K tomu softwarove blikani, ceske znaky (CP852) a terminal. */
 #include "kernel.h"
 
 #define N (SCR_W * SCR_H)
 #define MAXN (MAX_W * MAX_H)
-#define FB_W 1024
-#define FB_H 768
+static int fb_w, fb_h;
 int scr_w = 80, scr_h = 25;
 static volatile u16 *const vram = (u16 *)0xB8000;
 u16 cell[MAXN], shown[MAXN];                 /* obsah; co je prave videt (cte i test) */
@@ -95,9 +94,9 @@ static void draw_cell(int i)
 {
     const u8 *g = font[shown[i] & 0xFF];
     u32 fg = pal32[shown[i] >> 8 & 15], bg = pal32[shown[i] >> 12];
-    volatile u32 *p = fb + (FB_H % 16 / 2 + i / scr_w * 16) * FB_W + i % scr_w * 8;
+    volatile u32 *p = fb + (fb_h % 16 / 2 + i / scr_w * 16) * fb_w + i % scr_w * 8;
     int from = cur_on && cur_vis && i == cur_y * scr_w + cur_x ? (cur_block ? 0 : 13) : 16;
-    for (int y = 0; y < 16; y++, p += FB_W) {
+    for (int y = 0; y < 16; y++, p += fb_w) {
         u8 bits = y >= from ? 0xFF : g[y];
         for (int x = 0; x < 8; x++) p[x] = bits & (0x80 >> x) ? fg : bg;
     }
@@ -106,7 +105,7 @@ static void draw_cell(int i)
 static u16 vbe(u16 reg) { outw(0x1CE, reg); return inw(0x1CF); }
 static void vbe_set(u16 reg, u16 v) { outw(0x1CE, reg); outw(0x1CF, v); }
 
-static void gfx_init(void)
+static void gfx_init(int w, int h)
 {
     u16 id = vbe(0);
     u32 base = 0;
@@ -117,15 +116,20 @@ static void gfx_init(void)
     }
     if (!base) return;
     vbe_set(4, 0);
-    vbe_set(1, FB_W);
-    vbe_set(2, FB_H);
+    vbe_set(1, w);
+    vbe_set(2, h);
     vbe_set(3, 32);
     vbe_set(4, 0x41);                               /* zapnout, linearni framebuffer */
-    if (vbe(1) != FB_W || vbe(2) != FB_H || vbe(3) != 32) { vbe_set(4, 0); return; }
+    if (vbe(1) != w || vbe(2) != h || vbe(3) != 32) {
+        if (w != 1024 || h != 768) gfx_init(1024, 768); else vbe_set(4, 0);
+        return;
+    }
+    fb_w = w;
+    fb_h = h;
     fb = (u32 *)base;
-    for (int i = 0; i < FB_W * FB_H; i++) fb[i] = 0;
-    scr_w = FB_W / 8;
-    scr_h = FB_H / 16;
+    for (int i = 0; i < w * h; i++) fb[i] = 0;
+    scr_w = w / 8;
+    scr_h = h / 16;
 }
 
 static void flush(int i)
@@ -170,10 +174,10 @@ void v_attr(int x, int y, int w, u8 attr)
 
 static void crtc(u8 reg, u8 v) { outb(0x3D4, reg); outb(0x3D5, v); }
 
+static int old;                             /* kde byl kurzor nakresleny */
 static void cursor_hw(void)
 {
     if (fb) {
-        static int old;
         int now = cur_y * scr_w + cur_x;
         cur_vis = true;                             /* po pohybu hned videt */
         if (old != now) draw_cell(old);
@@ -222,11 +226,21 @@ void v_blink_tick(void)
     for (int i = 0; i < N; i++) if (blinkm[i]) flush(i);
 }
 
-void v_init(void)
+/* pristup primo k bodum pro uvodni obrazovku; NULL v textovem rezimu */
+volatile u32 *v_pixels(int *w, int *h, u32 *black) { *w = fb_w; *h = fb_h; *black = pal32[0]; return fb; }
+
+void v_redraw(void)                         /* znovu vykreslit vsechny znaky pres grafiku */
 {
-    font_init();
-    palette_init();
-    gfx_init();
+    for (int i = 0; i < N; i++) { shown[i] = 0xFFFF; flush(i); }
+}
+
+void v_init(int w, int h)                   /* lze volat i opakovane s jinym rozlisenim */
+{
+    static bool ready;
+    if (!ready) { font_init(); palette_init(); }
+    ready = true;
+    cur_x = cur_y = old = 0;
+    gfx_init(w, h);
     term_window(1, scr_h - 2);
     for (int i = 0; i < N; i++) shown[i] = 0xFFFF;
     v_fill(0, 0, SCR_W, SCR_H, ' ', 0x07);

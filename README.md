@@ -1,8 +1,8 @@
 # KalashOS Enterprise Edition
 
 Malý operační systém ve stylu MS-DOS pro x86 PC. Bootuje z vlastního zavaděče,
-běží v 32bitovém chráněném režimu v rozlišení 1024×768 (128×48 znaků), ukládá
-soubory na skutečný disk FAT16 a umí na internet (ping, http i https). Na kartě bez Bochs VBE zůstane v textovém režimu 80×25.
+běží v 32bitovém chráněném režimu ve volitelném rozlišení (výchozí 1024×768, 128×48 znaků), ukládá
+soubory na skutečný disk FAT16, umí na internet (ping, http i https) a má vlastní HTTP server. Na kartě bez Bochs VBE zůstane v textovém režimu 80×25.
 
 ## Spuštění
 
@@ -28,9 +28,21 @@ uložené soubory zůstanou.
 
 Příkazy: `DIR CD MD RD COPY XCOPY MOVE REN DEL DELTREE TYPE MORE EDIT TOUCH FIND
 TREE ATTRIB ECHO CLS COLOR DATE TIME KEYB MEM VOL VER KC PAUSE CALL RUN SYSMON LOG
-USER PASSWD LOCK ABOUT NET PING NSLOOKUP GET REBOOT EXIT`.
+USER PASSWD LOCK SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
 Podrobnosti vypíše `HELP příkaz`. Fungují masky (`*.TXT`), přesměrování (`>`, `>>`, `| MORE`)
 a dávky `.BAT` s parametry `%1`–`%9`; po startu se spustí `AUTOEXEC.BAT`.
+
+## Nastavení a start
+
+`SETTINGS` otevře okno s nastavením: rozlišení (i vlastní, 640×400 až 1920×1200), barvy, pevná
+IP adresa, HTTP server, uživatelé, zabezpečení a start. F2 uloží `\SYSTEM\SETTINGS.CFG`
+a změny platí po restartu; účty se ukládají hned.
+
+Při startu ukáže Esc podrobný výpis (později `DMESG`), F8 spustí systém s výchozím
+nastavením, třeba když se nepovede rozlišení. Ochrana hesel platí i tehdy.
+
+Adresu a port zná i QEMU, proto je `tools/run.sh` čte z disku. Po jejich změně se při
+restartu okno QEMU zavře a otevře znovu.
 
 ## Skripty KalashScript (.KS)
 
@@ -80,6 +92,14 @@ při prvním použití.
 | `NSLOOKUP server` | dotaz na DNS |
 | `GET url [soubor]` | stažení přes http nebo https; `/S` jen zobrazit, `/Y` přepsat bez ptaní |
 
+| `SERVE složka\|soubor [port]` | HTTP server na pozadí; bez parametrů stav, `/STOP` konec, `/N` bez obnovování |
+
+`SERVE \WEB` zveřejní složku na `http://localhost:8080/` v prohlížeči na PC (je-li port obsazený,
+vezme se další volný; skutečnou adresu vypíše `SERVE`). Do stránek HTML se přidá krátký skript,
+který je po uložení souboru HTML, CSS nebo JS sám načte znovu. Server umí jen čtení a http bez
+šifrování, je dostupný jen z tohoto PC a složku `\SYSTEM` neposílá. Jména delší než 8.3 si zkrátí
+(`index.html` najde `INDEX.HTM`) a texty z CP852 převádí na UTF-8.
+
 Https ověřuje certifikát proti 112 kořenům z balíku Mozilla, jméno serveru i platnost, takže
 musí sedět datum v systému. `GET /K` ověření vypne, pak ale nic nezaručuje, s kým mluvíte.
 Umí TLS 1.0 až 1.2, server vyžadující TLS 1.3 odmítne. Ve WSL potřebuje ping ven
@@ -89,7 +109,9 @@ z QEMU povolení `net.ipv4.ping_group_range`, `make run` ho pod rootem nastaví 
 ## Účty a protokol
 
 `USER ADD jméno` založí účet a od té chvíle se při startu vyžaduje přihlášení; `LOCK`
-stanici zamkne. Hesla jsou uložená jako solený SHA-256 (4096 kol). Chrání to jen
+stanici zamkne. Po několika špatných heslech (výchozí 5) se přihlášení zablokuje na 30 s
+a s každým dalším pokusem na dvojnásobek, nejvýš na hodinu; restart to nezruší. Účty přidává, mění
+a maže přihlášený uživatel po zadání svého hesla, všechny mají stejná práva. Hesla jsou uložená jako solený SHA-256 (4096 kol). Chrání to jen
 konzoli: disk šifrovaný není a kdo má přístup k `kalashos.img`, soubory přečte.
 Změny souborů, přihlášení a starty se zapisují do `\SYSTEM\EVENTS.LOG` (příkaz `LOG`).
 
@@ -104,8 +126,12 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
 ## Struktura
 
     boot/boot.asm      zavaděč (BIOS LBA -> protected mode)
+    kernel/boot.c      start, úvodní obrazovka, záznam DMESG
+    kernel/logo.inc    logo (vygenerováno: tools/logo.py)
+    kernel/settings.c  nastavení a okno SETTINGS
+    kernel/web.c       HTTP server
     kernel/cpu.c       přerušení, časovač, RTC, vypnutí
-    kernel/video.c     obraz 1024x768 / VGA text, blikání, česká písmena, terminál
+    kernel/video.c     obraz Bochs VBE / VGA text, blikání, česká písmena, terminál
     kernel/kbd.c       klávesnice PS/2
     kernel/ata.c       disk ATA PIO
     kernel/fat.c       FAT16
@@ -126,5 +152,5 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
 
 ## Omezení
 
-IPv4, jedno TCP spojení najednou, jen celá čísla ve skriptech. Názvy souborů 8.3, jeden disk (primární ATA master), BIOS/legacy boot.
+IPv4, jedno odchozí a 12 příchozích TCP spojení najednou, jen celá čísla ve skriptech. Názvy souborů 8.3, jeden disk (primární ATA master), BIOS/legacy boot.
 Programy `.COM` a `.EXE` pro MS-DOS spustit nejdou.

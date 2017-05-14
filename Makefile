@@ -31,6 +31,7 @@ $(B)/%.o: kernel/%.c kernel/kernel.h Makefile | $(B)
 
 $(B)/http.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
 $(B)/http.o: kernel/cacerts.inc
+$(B)/boot.o: kernel/logo.inc
 
 $(B)/ssl/%.o: $(SSLDIR)/src/%.c Makefile
 	@mkdir -p $(@D)

@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "cp852.inc"
 
 void *memcpy(void *d, const void *s, size_t n)
 {
@@ -174,4 +175,33 @@ char *fmt_num(u32 n, char *out)
     for (int j = 0; j < i; j++) out[j] = tmp[i - 1 - j];
     out[i] = 0;
     return out;
+}
+
+/* ---- UTF-8 a CP852 ---- */
+u8 uni_to_852(u32 u)                                /* co v CP852 neni, bude '?' */
+{
+    if (u < 128) return u;
+    if (u == 0x2013 || u == 0x2014) return '-';
+    if (u >= 0x2018 && u <= 0x201A) return '\'';
+    if (u >= 0x201C && u <= 0x201F) return '"';
+    for (int i = 0; i < 128; i++) if (cp852[i] == u) return 128 + i;
+    return '?';
+}
+
+int utf8_char(const u8 *p, int n, u32 *u)           /* delka znaku, 0 = neplatny */
+{
+    int k = p[0] < 0x80 ? 1 : p[0] >= 0xC2 && p[0] < 0xE0 ? 2 : p[0] >= 0xE0 && p[0] < 0xF0 ? 3 : p[0] >= 0xF0 && p[0] < 0xF5 ? 4 : 0;
+    if (!k || k > n) return 0;
+    *u = k == 1 ? p[0] : p[0] & (0x7F >> k);
+    for (int i = 1; i < k; i++) { if ((p[i] & 0xC0) != 0x80) return 0; *u = *u << 6 | (p[i] & 0x3F); }
+    return k;
+}
+
+int utf8_put(u8 c, char *o)                         /* znak CP852 jako UTF-8, vraci delku (max 3) */
+{
+    u32 u = c < 128 ? c : cp852[c - 128];
+    if (u < 0x80) { o[0] = u; return 1; }
+    if (u < 0x800) { o[0] = 0xC0 | u >> 6; o[1] = 0x80 | (u & 63); return 2; }
+    o[0] = 0xE0 | u >> 12; o[1] = 0x80 | (u >> 6 & 63); o[2] = 0x80 | (u & 63);
+    return 3;
 }

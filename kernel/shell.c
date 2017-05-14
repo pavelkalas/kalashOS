@@ -715,15 +715,41 @@ static void c_lock(Args *a)
     auth_login(true);
 }
 
+static void told(const char *err, const char *ok)
+{
+    if (!err) kprintf("%s\n", ok);
+    else kerr("%s\n", *err ? err : "Nic se nezměnilo.");
+}
+
 static void c_user(Args *a)
 {
     if (a->argc == 1) auth_list();
-    else if (a->argc == 3 && !stricmp(a->argv[1], "ADD")) auth_add(a->argv[2]);
-    else if (a->argc == 3 && !stricmp(a->argv[1], "DEL")) auth_del(a->argv[2]);
+    else if (a->argc == 3 && !stricmp(a->argv[1], "ADD")) told(auth_add(a->argv[2]), "Účet vytvořen. Při startu se bude vyžadovat přihlášení.");
+    else if (a->argc == 3 && !stricmp(a->argv[1], "DEL")) told(auth_del(a->argv[2]), "Účet smazán.");
     else kerr("Použití: USER | USER ADD jméno | USER DEL jméno\n");
 }
 
-static void c_passwd(Args *a) { auth_passwd(a->argc > 1 ? a->argv[1] : auth_user); }
+static void c_passwd(Args *a) { told(auth_passwd(a->argc > 1 ? a->argv[1] : auth_user), "Heslo změněno."); }
+static void c_settings(Args *a) { (void)a; settings_run(); }
+static void c_dmesg(Args *a) { (void)a; klog_print(); }
+
+static void c_serve(Args *a)
+{
+    if (sw(a, 'S')) {                               /* /STOP */
+        kprintf(web_running() ? "Server zastaven.\n" : "Server neběží.\n");
+        web_stop();
+        return;
+    }
+    if (a->argc > 1) {
+        const char *p = a->argc > 2 ? a->argv[2] : "";
+        int port = a->argc > 2 ? parse_int(&p) : cfg.web_port;
+        if (*p) port = 0;
+        const char *e = web_start(a->argv[1], port, !sw(a, 'N'), cfg.web_list);
+        if (e) { kerr("%s\n", e); return; }
+        kprintf("Server běží na pozadí, zastaví ho SERVE /STOP.\n");
+    }
+    web_status();
+}
 
 static void c_log(Args *a)
 {
@@ -825,6 +851,7 @@ const Cmd cmds[] = {
     { "DATE", "", "DATE [DD.MM.RRRR]", "Zobrazí/nastaví datum", c_date },
     { "DEL", "ERASE", "DEL soubor|maska [/Y]", "Smaže soubory", c_del },
     { "DELTREE", "", "DELTREE adresář", "Smaže adresář i s obsahem", c_deltree },
+    { "DMESG", "", "DMESG [| MORE]", "Záznam ze startu", c_dmesg },
     { "DIR", "LS", "DIR [cesta|maska] [/W široký] [/P po stránkách] [/B jen názvy]", "Výpis adresáře", c_dir },
     { "ECHO", "", "ECHO text | ON | OFF    ECHO text > soubor", "Vypíše text", c_echo },
     { "EDIT", "", "EDIT [soubor] [/R jen pro čtení]", "Textový editor", c_edit },
@@ -850,6 +877,8 @@ const Cmd cmds[] = {
     { "REM", "", "REM poznámka", "Poznámka v dávce", c_rem },
     { "REN", "RENAME", "REN starý nový    REN *.TXT *.BAK", "Přejmenuje soubory", c_ren },
     { "RUN", "KS", "RUN skript[.KS] [parametry]    RUN = přehled jazyka", "Spustí skript KalashScript", c_run },
+    { "SERVE", "WWW", "SERVE složka|soubor [port] [/N bez obnovování]    SERVE = stav    SERVE /STOP", "HTTP server", c_serve },
+    { "SETTINGS", "SETUP", "SETTINGS", "Nastavení systému", c_settings },
     { "SYSMON", "TOP", "SYSMON   (F5)", "Monitor systému", c_sysmon },
     { "TIME", "", "TIME [HH:MM[:SS]]", "Zobrazí/nastaví čas", c_time },
     { "TOUCH", "", "TOUCH soubor", "Vytvoří prázdný soubor", c_touch },
@@ -1212,14 +1241,17 @@ static void screen_setup(void)
     ui_footer("F1 Pomoc|F2 Commander|F3 Poslední|F4 Editor|F5 Monitor|F12 CZ/US", "PŘIPRAVEN", 0x2F);
 }
 
-void shell_run(void)
+void shell_run(bool safe)
 {
     char line[LINE];
     Args none = { 0 };
     Ent e;
     term_clear();
     screen_setup();
-    if (fs_stat("\\AUTOEXEC.BAT", &e) == E_OK) run_batch("\\AUTOEXEC.BAT", &none);
+    if (cfg.autoexec && fs_stat("\\AUTOEXEC.BAT", &e) == E_OK) run_batch("\\AUTOEXEC.BAT", &none);
+    if (cfg.keyb) kbd_cz = cfg.keyb == 1;           /* volba v SETTINGS ma prednost */
+    if (safe) kerr("Nouzový start: platí výchozí nastavení, AUTOEXEC.BAT se nespustil. Opravu udělejte v SETTINGS.\n");
+    if (auth_notice[0]) kerr("%s\n", auth_notice);
     echo_on = true;
     for (;;) {
         if (kbd_break) kbd_flush();

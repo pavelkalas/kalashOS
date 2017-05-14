@@ -54,6 +54,7 @@ static void refresh(void)
     row(7, "Klávesy", fmt_num(kbd_count, n));
     row(8, "Přihlášení", auth_enabled() ? "zapnuto" : "vypnuto");
     row(9, "Síť", !net_present() ? "bez karty" : net.ip ? net_ipstr(net.ip, b) : "nepoužita");
+    if (GH > 7) row(10, "HTTP server", web_running() ? "běží" : "vypnutý");
 
     u32 mt = mem_total_kb(), mu = mem_used_kb(), dt = fs_total() / 1024, du = dt - fs_free() / 1024;
     bar(10, CY + 1, SCR_W - 50, mu, mt);
@@ -101,7 +102,7 @@ void about_run(void)
     static const char *const text[] = {
         OS_NAME, OS_EDITION " " OS_VER, "", "operační systém ve stylu MS-DOS", "", "",
         "\x04  JÁDRO  \x04", "", "32bitový chráněný režim x86", "vlastní zavaděč z BIOSu", "ovladače VGA, PS/2, ATA a RTC", "", "",
-        "\x04  SÍŤ  \x04", "", "vlastní TCP/IP, DHCP a DNS", "HTTP a HTTPS (TLS 1.2)", "šifrování: knihovna BearSSL", "", "",
+        "\x04  SÍŤ  \x04", "", "vlastní TCP/IP, DHCP a DNS", "HTTP a HTTPS (TLS 1.2)", "HTTP server: SERVE", "šifrování: knihovna BearSSL", "", "",
         "\x04  DATA  \x04", "", "souborový systém FAT16", "čitelný ve Windows i Linuxu", "bezpečné pořadí zápisu na disk", "", "",
         "\x04  SPRÁVA  \x04", "", "monitor systému: SYSMON", "protokol událostí: LOG", "uživatelské účty: USER", "zámek stanice: LOCK", "", "",
         "\x04  APLIKACE  \x04", "", "příkazový řádek a dávky", "skripty KalashScript: RUN", "textový editor", "Kalash Commander", "", "", "", "",

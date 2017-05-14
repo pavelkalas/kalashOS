@@ -157,8 +157,47 @@ u32 mem_used_kb(void)
     return ((u32)__image_end - 0x10000 + (__bss_end - __bss_start)) / 1024;
 }
 
+/* ---- zpravy od spousteciho skriptu: QEMU fw_cfg, soubor opt/kalash/host = "8080:80:10.0.2.15" ---- */
+int host_port, host_guest_port;
+u32 host_guest_ip;
+
+static u32 fw_be(int bytes) { u32 v = 0; while (bytes--) v = v << 8 | inb(0x511); return v; }
+
+void host_init(void)
+{
+    char name[56], v[40], ip[20];
+    outw(0x510, 0);
+    if (fw_be(4) != 0x51454D55) return;             /* "QEMU" */
+    outw(0x510, 0x19);
+    for (u32 n = fw_be(4); n && n < 200; n--) {
+        u32 size = fw_be(4), sel = fw_be(2);
+        fw_be(2);
+        for (int i = 0; i < 56; i++) name[i] = inb(0x511);
+        name[55] = 0;
+        if (strcmp(name, "opt/kalash/host") || size >= sizeof v) continue;
+        outw(0x510, sel);
+        for (u32 i = 0; i < size; i++) v[i] = inb(0x511);
+        v[size] = 0;
+        const char *p = v;
+        int a = parse_int(&p), b = *p++ == ':' ? parse_int(&p) : -1;
+        if (a < 1 || b < 1 || *p != ':') return;
+        strlcpy(ip, p + 1, sizeof ip);
+        if (!net_parse_ip(ip, &host_guest_ip)) return;
+        host_port = a;
+        host_guest_port = b;
+        return;
+    }
+}
+
+/* ukonci QEMU se stavem 99, tools/run.sh ho pak spusti znovu s novou siti */
+void host_relaunch(void)
+{
+    if (host_port && settings_need_relaunch()) outl(0xF4, 49);
+}
+
 void reboot(void)
 {
+    host_relaunch();                        /* zmena site potrebuje i nove spusteni QEMU */
     __asm__ volatile("cli");
     for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) { }
     outb(0x64, 0xFE);

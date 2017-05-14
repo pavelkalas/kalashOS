@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "2.1"
+#define OS_VER  "2.2"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -42,6 +42,9 @@ int   parse_int(const char **s);        /* -1 = neni cislo */
 int   vsnprintf(char *out, size_t size, const char *fmt, va_list ap);
 int   snprintf(char *out, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 char *fmt_num(u32 n, char *out);        /* 1234567 -> "1 234 567" */
+u8    uni_to_852(u32 u);
+int   utf8_char(const u8 *p, int n, u32 *u);
+int   utf8_put(u8 c, char *o);
 
 /* ---- cpu.c ---- */
 typedef struct { u32 edi, esi, ebp, esp, ebx, edx, ecx, eax, num, err, eip, cs, eflags; } Regs;
@@ -58,13 +61,18 @@ u32  mem_total_kb(void);
 u32  mem_used_kb(void);
 void cpu_idle(void);                    /* hlt, pocita se jako necinnost */
 int  cpu_load(int ago);                 /* zatizeni v % pred 'ago' sekundami (max 119) */
+/* co prozradil spousteci skript (fw_cfg v QEMU): port na PC -> port a adresa tady; 0 = nic */
+extern int host_port, host_guest_port;
+extern u32 host_guest_ip;
+void host_init(void);
+void host_relaunch(void);
 void reboot(void) __attribute__((noreturn));
 void poweroff(void) __attribute__((noreturn));
 
 /* ---- video.c ---- */
-#define MAX_W 160
-#define MAX_H 60
-extern int scr_w, scr_h;                /* 128x48 (1024x768) nebo 80x25 (textovy rezim VGA) */
+#define MAX_W 240                       /* 1920x1200 */
+#define MAX_H 75
+extern int scr_w, scr_h;                /* podle rozliseni; 80x25 v textovem rezimu VGA */
 #define SCR_W scr_w
 #define SCR_H scr_h
 #define FOOT  (scr_h - 1)               /* radek paticky */
@@ -76,7 +84,9 @@ enum { BL_NONE, BL_HIDE, BL_SWAP };     /* styly blikani znaku */
 
 typedef struct { u16 cell[MAX_W * MAX_H]; u8 blink[MAX_W * MAX_H]; int cx, cy; bool cur; } Screen;
 
-void v_init(void);
+void v_init(int w, int h);
+void v_redraw(void);
+volatile u32 *v_pixels(int *w, int *h, u32 *black);
 void v_put(int x, int y, u8 ch, u8 attr, u8 blink);
 int  v_text(int x, int y, const char *s, u8 attr, u8 blink);   /* vraci x za textem */
 void v_fill(int x, int y, int w, int h, u8 ch, u8 attr);
@@ -120,6 +130,7 @@ void kbd_irq(void);
 int  getkey(void);
 extern void (*key_wait_hook)(bool waiting);     /* program ceka na klavesnici */
 bool kbd_hit(void);
+u8   kbd_other(u8 c);
 void kbd_flush(void);
 
 /* ---- ata.c ---- */
@@ -182,6 +193,9 @@ void ui_frame(int x, int y, int w, int h, u8 attr, const char *title, u8 title_a
 void ui_window(int x, int y, int w, int h, u8 attr, const char *title, bool warn);
 int  ui_ask(const char *title, const char *msg, const char *buttons, bool warn);  /* -1 = Esc */
 void ui_msg(const char *title, const char *msg, bool warn);
+int  ui_menu(const char *title, const char **items, int n, int sel);     /* -1 = Esc */
+void ui_header_get(char *title, char *flag);          /* buffery 160 a 24 */
+extern void (*ui_idle_hook)(void);                    /* uvodni obrazovka misto hlavicky */
 bool ui_input(const char *title, const char *label, char *buf, int max);
 bool ui_password(const char *title, const char *label, char *buf, int max);
 /* text, ktery se do sirky w nevejde, sam roluje; kazde misto ma svuj slot */
@@ -202,12 +216,15 @@ extern char auth_user[13];
 bool auth_enabled(void);
 void auth_login(bool lock);
 void auth_list(void);
-void auth_add(const char *name);
-void auth_del(const char *name);
-void auth_passwd(const char *name);
+const char *auth_name(int i);            /* i-ty ucet, NULL = konec */
+/* NULL = hotovo, "" = uzivatel to zrusil, jinak popis chyby */
+const char *auth_add(const char *name);
+const char *auth_del(const char *name);
+const char *auth_passwd(const char *name);
+extern char auth_notice[100];            /* zprava po prihlaseni */
 
 /* ---- programy ---- */
-void shell_run(void) __attribute__((noreturn));
+void shell_run(bool safe) __attribute__((noreturn));
 void shell_exec(char *line);             /* provede radek jako z terminalu */
 int  shell_output(char *line, char *buf, int max);      /* totez, vystup do buf; -1 = nelze */
 void shell_run_file(const char *path);   /* spusti .KS/.BAT na cele obrazovce a pocka na klavesu */
@@ -223,7 +240,48 @@ bool script_keyword(const char *s, int len);
 u8   code_color(const char *b, int len, int p);     /* barva znaku; volat od zacatku radku postupne */
 bool shell_cmd_info(int i, const char **name, const char **usage, const char **desc);
 
+/* ---- settings.c ---- */
+typedef struct {
+    int res_w, res_h, color;
+    int net_static;
+    u32 ip, mask, gw, dns;
+    int web_auto, web_port, web_live, web_list;
+    char web_path[PATHMAX];
+    int tries, lock_secs, autolock, min_pass;
+    int boot_mode, keyb, autoexec;       /* 0 logo, 1 vypis, 2 rychle; 0 podle AUTOEXEC, 1 CZ, 2 US */
+} Settings;
+extern Settings cfg;
+void settings_defaults(Settings *s);
+int  settings_load(Settings *s);
+bool settings_need_relaunch(void);
+void settings_run(void);
+
+/* ---- boot.c ---- */
+void klog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void klog_print(void);
+
+/* ---- web.c ---- */
+const char *web_start(const char *path, int port, bool live, bool dirs);
+void web_stop(void);
+bool web_running(void);
+void web_status(void);
+bool web_pc_url(char *b, int size);
+void web_poll(void);
+void web_accept(int i);
+
 /* ---- net.c ---- */
+#define NSRV 12                          /* soucasnych spojeni HTTP serveru */
+extern bool net_quick;
+bool net_parse_ip(const char *s, u32 *ip);
+void tcp_listen(u16 port);
+bool srv_open(int i);
+bool srv_eof(int i);
+bool srv_done(int i);
+int  srv_space(int i);
+int  srv_read(int i, void *b, int max);
+void srv_write(int i, const void *b, int n);
+void srv_close(int i);
+void srv_abort(int i);
 typedef struct { u8 mac[6]; u32 ip, mask, gw, dns, expires, rx, tx; } NetInfo;
 extern NetInfo net;
 extern char net_error[160];

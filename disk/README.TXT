@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 2.1
+KalashOS Enterprise Edition 2.2
 ===============================
 
 Rychlý start:
@@ -15,16 +15,22 @@ Rychlý start:
 
 Správa:
 
+  SETTINGS             nastavení: rozlišení, síť, server, uživatelé, hesla, start
   SYSMON               monitor systému (F5)
   LOG                  protokol událostí
   USER ADD JMENO       účet s heslem, pak se přihlašuje při startu
   LOCK                 zamknout stanici
+  DMESG | MORE         co systém zjistil při startu (při startu Esc)
+  Klávesa F8 při startu spustí systém s výchozím nastavením.
 
 Síť:
 
   NET                  adresa, brána a DNS (přidělí se samy)
   PING SEZNAM.CZ       odezva serveru
   GET HTTPS://EXAMPLE.COM/ STRANKA.HTM     stažení souboru (http i https)
+  SERVE \WEB           HTTP server; stránku otevřete v prohlížeči na PC,
+                       po uložení změny se sama načte znovu
+  SERVE /STOP          zastaví server
 
 Skripty KalashScript (.KS):
 
