@@ -15,7 +15,7 @@ static const struct { int go; const char *text, *key; } items[] = {
     { G_ACT + A_NEWED, "Nový editor", "Ctrl+N" }, { G_ACT + A_NEWTERM, "Nový terminál", "Ctrl+T" },
     { G_ACT + A_OPEN, "Otevřít soubor", "Ctrl+O" }, { G_ACT + A_RENAME, "Přejmenovat záložku", "" },
     { G_ACT + A_CLOSETAB, "Zavřít záložku", "Ctrl+W" }, { 0, NULL, NULL },
-    { G_ACT + A_INTEL, "Inteligence", NULL },
+    { G_ACT + A_INTEL, "Inteligence", NULL }, { G_ACT + A_AUTORUN, "Autorun", NULL },
     { G_ACT + A_CHECK, "Zkontrolovat kód", "Ctrl+B" }, { G_ACT + A_FORMAT, "Zformátovat kód", "Ctrl+P" },
     { G_ACT + A_COMMENT, "Zakomentovat řádky", "Ctrl+K" }, { G_ACT + A_EXPAND, "Rozbalit zkratku", "Ctrl+E" },
     { G_ACT + A_REPLACE, "Najít a nahradit", "Ctrl+L" }, { G_ACT + A_GOTO, "Přejít na řádek", "Ctrl+G" },
@@ -126,7 +126,11 @@ static void draw_menu(int x, int y, int w, int h, bool focus)
         u8 a = i != row ? 0x07 : focus ? 0x30 : 0x70;
         const char *key = items[i].key;
         u8 ka = i == row ? a : 0x08;
-        if (!key) { key = cfg.intel ? "ZAPNUTO" : "VYPNUTO"; if (i != row) ka = cfg.intel ? 0x0A : 0x0C; }
+        if (!key) {                                 /* prepinac */
+            bool on = items[i].go == G_ACT + A_INTEL ? cfg.intel : cfg.autorun;
+            key = on ? "ZAPNUTO" : "VYPNUTO";
+            if (i != row) ka = on ? 0x0A : 0x0C;
+        }
         v_fill(x, y + r, w, 1, ' ', a);
         if (i == row && focus) v_put(x + 1, y + r, 0x10, a, BL_HIDE);
         v_text(x + 3, y + r, items[i].text, a, BL_NONE);

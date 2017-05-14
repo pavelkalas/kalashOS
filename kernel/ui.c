@@ -287,22 +287,30 @@ void ui_window(int x, int y, int w, int h, u8 a, const char *title, bool warn)
     }
 }
 
+#define MSG_W 70                                    /* dialog ma nejvys 76 sloupcu */
+static const char *msg_line(const char **m, int *n)     /* dalsi radek zpravy, dlouhy se zalomi v mezere */
+{
+    const char *s = *m, *cut = NULL;
+    int i = 0;
+    while (s[i] && s[i] != '\n' && i < MSG_W) { if (s[i] == ' ' && i) cut = s + i; i++; }
+    if (i == MSG_W && s[i] && s[i] != '\n' && s[i] != ' ' && cut) i = cut - s;
+    *n = i;
+    *m = !s[i] ? NULL : s[i] == '\n' || s[i] == ' ' ? s + i + 1 : s + i;
+    return s;
+}
+
 static int msg_size(const char *m, int *w)
 {
-    int lines = 1, n = 0;
-    for (; *m; m++) {
-        if (*m == '\n') { lines++; n = 0; }
-        else if (++n > *w) *w = n;
-    }
+    int lines = 0, n;
+    while (m) { msg_line(&m, &n); if (n > *w) *w = n; lines++; }
     return lines;
 }
 
 static void msg_draw(int x, int y, const char *m, u8 a)
 {
-    int cx = x;
-    for (; *m; m++) {
-        if (*m == '\n') { y++; cx = x; }
-        else v_put(cx++, y, *m, a, BL_NONE);
+    for (int n; m; y++) {
+        const char *s = msg_line(&m, &n);
+        for (int i = 0; i < n; i++) v_put(x + i, y, s[i], a, BL_NONE);
     }
 }
 

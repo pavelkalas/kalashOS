@@ -494,6 +494,13 @@ static void close_doc(void)
     drop_doc();
 }
 
+static void folder(char *dir)                       /* slozka otevreneho souboru */
+{
+    strlcpy(dir, D->path, PATHMAX);
+    int n = base_name(dir) - dir;
+    dir[n > 1 ? n - 1 : 1] = 0;
+}
+
 /* Ctrl+O: v nove zalozce je napsane jmeno souboru -> otevrit ho; jinak vyber v Commanderu */
 static void open_file(void)
 {
@@ -520,8 +527,8 @@ static void open_file(void)
                 return;
             }
             if (r == E_NOTFOUND) {
-                char m[180];
-                snprintf(m, sizeof m, "Soubor %s ve složce C:%s není. Vytvořit ho?", name, fs_cwd);
+                char m[PATHMAX + 60];
+                snprintf(m, sizeof m, "Soubor zatím neexistuje. Vytvořit ho?\n\nC:%s", path);
                 if (ui_ask("Otevřít soubor", m, "Ano|Ne", false) == 0) { reset(); set_path(path); }
                 return;
             }
@@ -531,11 +538,7 @@ static void open_file(void)
         }
     }
     strlcpy(name, fs_cwd, sizeof name);
-    if (D->path[0]) {                               /* zacit ve slozce otevreneho souboru */
-        strlcpy(name, D->path, sizeof name);
-        int n = base_name(name) - name;
-        name[n > 1 ? n - 1 : 1] = 0;
-    }
+    if (D->path[0]) folder(name);                   /* zacit ve slozce otevreneho souboru */
     if (kc_pick(name, path)) open_doc(path, false, true, true);
 }
 
@@ -784,9 +787,7 @@ static void preview(void)                           /* slozka souboru pres HTTP 
     static char served[PATHMAX];
     char dir[PATHMAX], url[80], m[260], ip[16];
     if (!D->path[0] || D->dirty) if (!save(false)) return;
-    strlcpy(dir, D->path, sizeof dir);
-    int n = base_name(dir) - dir;
-    dir[n > 1 ? n - 1 : 1] = 0;
+    folder(dir);
     if (!web_running() || strcmp(served, dir)) {
         ui_status("PRACUJI", 0x4F);
         const char *e = web_start(dir, cfg.web_port, true, cfg.web_list);
@@ -802,12 +803,23 @@ static void preview(void)                           /* slozka souboru pres HTTP 
 }
 
 /* ---- okna ---- */
+static bool opened;                                 /* terminal se prave otevrel */
+
 static void term_open(void)
 {
     if (th) return;
     th = SCR_H / 3;
     terms_place(&ts, 1, FOOT - th + 1, SCR_W - 2, th - 2);
     if (!ts.n) terms_new(&ts, NULL, false);
+    opened = true;
+}
+
+/* aktivni terminal do slozky otevreneho souboru; kdo si v nem dal CD, zustane tam do dalsiho otevreni */
+static void term_follow(void)
+{
+    char dir[PATHMAX];
+    if (D->path[0]) { folder(dir); terms_go(&ts, dir, opened); }
+    opened = false;
 }
 
 static void term_close(void)                        /* jen schovat, terminaly bezi dal */
@@ -855,6 +867,17 @@ static void rename_tab(int win)
     if (ui_input("Přejmenovat záložku", "Jméno záložky (soubor na disku se nezmění):", n, sizeof n)) strlcpy(D->name, n, sizeof D->name);
 }
 
+static bool script_failed(void) { return script_error_line && !script_stopped; }
+
+static void run_pane(void)                          /* skript v terminalu dole */
+{
+    script_error_line = 0;
+    term_open();
+    draw();
+    term_follow();
+    terms_run(&ts, D->path);
+}
+
 static void run_file(bool full)
 {
     if (D->lang == L_HTML || D->lang == L_CSS || D->lang == L_JS) { preview(); return; }
@@ -862,14 +885,33 @@ static void run_file(bool full)
     if (D->dirty && !save(false)) return;
     Doc *d = D;
     script_error_line = 0;
-    if (full) shell_run_file(D->path);
-    else { term_open(); draw(); terms_run(&ts, D->path); }
-    if (script_error_line && !script_stopped && D == d) {       /* skocit na chybu */
+    if (full) shell_run_file(D->path); else run_pane();
+    if (script_failed() && D == d) {       /* skocit na chybu */
         D->cur = line_pos(script_error_line);
         D->anchor = -1;
         D->want = 0;
         focus = F_EDIT;
     }
+}
+
+static bool read_only(void)
+{
+    if (D->ro) ui_msg("Editor", "Soubor je otevřený jen pro čtení.", false);
+    return D->ro;
+}
+
+/* F2, F5: ulozit a s Autorunem i spustit; kurzor a okno zustanou, kde jsou */
+static void save_key(bool as)
+{
+    static char err[32];
+    if (read_only() || !save(as) || !cfg.autorun) return;
+    if (D->lang == L_HTML) { if (!web_serves(D->path)) preview(); return; }     /* pak se stranka obnovuje sama */
+    if (!is_runnable(D->path)) return;
+    run_pane();
+    if (!script_failed()) return;
+    snprintf(err, sizeof err, "CHYBA, ŘÁDEK %d", script_error_line);
+    note = err;
+    note_attr = 0x4F;
 }
 
 static void docs_here(void)                         /* F6: dokumentace slova pod kurzorem */
@@ -883,12 +925,6 @@ static void docs_here(void)                         /* F6: dokumentace slova pod
     doc_find(D->t + a, b - a);
     panel = true;
     set_focus(F_PANEL);
-}
-
-static bool read_only(void)
-{
-    if (D->ro) ui_msg("Editor", "Soubor je otevřený jen pro čtení.", false);
-    return D->ro;
 }
 
 static void action(int a)
@@ -929,7 +965,8 @@ static void action(int a)
     case A_OPEN: open_file(); set_focus(F_EDIT); return;
     case A_RENAME: rename_tab(lastwin); return;
     case A_CLOSETAB: close_tab(lastwin); return;
-    case A_INTEL: settings_intel(!cfg.intel); return;
+    case A_INTEL: cfg.intel = !cfg.intel; settings_editor(); return;
+    case A_AUTORUN: cfg.autorun = !cfg.autorun; settings_editor(); return;
     case A_CHECK: check(); return;
     case A_PREVIEW: preview(); return;
     case A_GOTO: go_line(); set_focus(F_EDIT); return;
@@ -960,6 +997,7 @@ static void help(void)
         "Ctrl+K komentář   Tab / Shift+Tab odsadit výběr\n"
         "Ctrl+B zkontrolovat   Ctrl+P zformátovat   Ctrl+E rozbalit zkratku\n"
         "Inteligence: Tab doplní, Ctrl+\x18\x19 vybere, Esc skryje\n"
+        "Autorun (F8): každé uložení soubor hned spustí\n"
         "F12 klávesnice CZ/US   F10 konec", false);
 }
 
@@ -1087,8 +1125,8 @@ static bool window_key(int k)
     switch (k) {
     case KEY_NEXTWIN: next_window(); return true;
     case KEY_F1: if (focus == F_TERM) return false; help(); return true;
-    case KEY_F2: case CTRL('S'): if (!read_only()) save(false); return true;
-    case KEY_F5: if (!read_only()) save(true); return true;
+    case KEY_F2: case CTRL('S'): save_key(false); return true;
+    case KEY_F5: save_key(true); return true;
     case KEY_F6: if (focus == F_PANEL) { panel = false; set_focus(F_EDIT); ui_scroll_clear(); } else docs_here(); return true;
     case KEY_F7:
         if (th && focus == F_TERM) { term_close(); set_focus(F_EDIT); lastwin = F_EDIT; }
@@ -1139,7 +1177,9 @@ bool edit_run(const char *path, bool readonly)
             draw();
             int k;
             if (focus == F_TERM) {
+                term_follow();
                 k = terms_step(&ts);
+                note = NULL;
                 if (k == KEY_ESC) set_focus(F_EDIT);
                 else if (k) window_key(k);
                 continue;

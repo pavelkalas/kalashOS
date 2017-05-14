@@ -58,6 +58,15 @@ záložku zavře. Jména nad 12 znaků rolují.
 **Otevření souboru.** Do nové záložky napište jméno souboru z aktuální složky a stiskněte Ctrl+O.
 V prázdné záložce otevře Ctrl+O Kalash Commander a vybraný soubor se otevře v editoru.
 
+**Terminál u souboru.** Terminál se otevře ve složce souboru, který je v editoru, a při přepnutí na
+soubor z jiné složky se přesune za ním. Kdo si v něm dá `CD` sám, zůstane tam, dokud terminál
+nezavře a neotevře znovu (F7) u souboru z jiné složky; rozepsaný příkaz zůstane na místě.
+
+**Autorun.** Přepínač v menu (F8) nebo v `SETTINGS`, volba se hned uloží. Každé uložení (F2, Ctrl+S,
+F5) pak soubor spustí: `.KS` a `.BAT` v terminálu dole, kurzor zůstane v textu a chyba se ukáže
+nahoře jako „CHYBA, ŘÁDEK 4“. Stránka `.HTM` poprvé spustí HTTP server a ukáže adresu, dál se
+v prohlížeči obnovuje sama.
+
 **Menu.** Slova (české a anglické slovníky, stačí psát začátek), dokumentace HTML, CSS, JavaScriptu
 a KalashScriptu a šablony; Enter vloží slovo nebo příklad do textu. F6 otevře dokumentaci rovnou
 u slova pod kurzorem, i uvnitř `<style>` a `<script>`.

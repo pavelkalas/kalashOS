@@ -85,6 +85,7 @@ int terms_new(TermSet *s, const char *name, bool ks)
     t->repl = r;
     t->base = ks ? KS_BASE : cfg.color;
     strlcpy(t->cwd, s->n ? terms_cur(s)->cwd : fs_cwd, PATHMAX);        /* tam, kde je ten aktivni */
+    strlcpy(t->home, t->cwd, PATHMAX);
     if (name) strlcpy(t->name, name, sizeof t->name);
     else snprintf(t->name, sizeof t->name, ks ? "KScript %d" : "Terminál %d", s->n + 1);
     blank(s, t, 0, s->h);
@@ -199,6 +200,31 @@ static void run_line(TermSet *s, Term *t)
     repl_run(t->repl, t->more);
     end_run();
     t->more[0] = 0;
+}
+
+/* presune aktivni terminal do slozky; prazdnou vyzvu prepise na miste, rozepsany prikaz necha byt */
+void terms_go(TermSet *s, const char *dir, bool force)
+{
+    Term *t = terms_cur(s);
+    Ent e;
+    if (!strcmp(t->home, dir) || (!force && strcmp(t->home, t->cwd))) return;
+    if (t->more[0] || (t->line.open && t->line.l.len)) return;
+    if (dir[1] && (fs_stat(dir, &e) || !(e.attr & A_DIR))) return;          /* soubor v nove, jeste neulozene slozce */
+    bool prompt = t->line.open;
+    enter(s);
+    strlcpy(t->home, dir, PATHMAX);
+    if (prompt) {
+        int n = strlen(fs_cwd) + (t->ks ? 6 : 3), up = n / s->w;            /* "KS C:\...>" muze mit vic radku */
+        if (n % s->w > s->w - 24) up++;             /* line_open zacal na dalsim */
+        if (up > term_y - s->y) up = term_y - s->y;
+        term_y -= up;
+        term_x = 0;
+        v_fill(s->x, term_y, s->w, up + 1, ' ', t->base);
+        t->line.open = false;
+    }
+    strlcpy(fs_cwd, dir, PATHMAX);
+    if (prompt) ready(t);
+    leave(s);
 }
 
 int terms_step(TermSet *s)

@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 3.0
+KalashOS Enterprise Edition 3.1
 ===============================
 
 Rychlý start:
@@ -44,9 +44,10 @@ Editor a weby:
 
   EDIT WEB\INDEX.HTM   F9 ukáže adresu náhledu pro prohlížeč na PC
   F8                   Menu: slova, dokumentace HTML, CSS a JS, šablony,
-                       Inteligence (napovídá při psaní, Tab doplní)
+                       Inteligence (napovídá při psaní, Tab doplní),
+                       Autorun (každé uložení soubor hned spustí)
   F6                   dokumentace slova pod kurzorem
-  F7                   terminál pod textem
+  F7                   terminál pod textem, ve složce souboru
   Alt+Tab, Ctrl+Tab    další okno: editor, terminál, menu
   Ctrl+N, Ctrl+T       nová záložka editoru, nový terminál
   Ctrl+Mezera, Ctrl+1  přepnutí záložky

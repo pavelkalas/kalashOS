@@ -63,7 +63,7 @@ bool intel_typed(int c);                /* uvozovky, zavorky, znacky, odsazeni; 
 
 /* ---- menu.c: panel vpravo ---- */
 enum { A_NONE, A_EDITOR, A_CLOSE, A_WORD, A_EXAMPLE, A_NEWED, A_NEWTERM, A_OPEN, A_RENAME, A_CLOSETAB,
-       A_INTEL, A_CHECK, A_FORMAT, A_COMMENT, A_EXPAND, A_REPLACE, A_GOTO, A_PREVIEW };
+       A_INTEL, A_AUTORUN, A_CHECK, A_FORMAT, A_COMMENT, A_EXPAND, A_REPLACE, A_GOTO, A_PREVIEW };
 void panel_menu(void);                  /* ukazat nabidku */
 void panel_doc(int book);
 bool panel_is_menu(void);

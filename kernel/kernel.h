@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "3.0"
+#define OS_VER  "3.1"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -277,7 +277,7 @@ typedef struct {
     int web_auto, web_port, web_live, web_list;
     char web_path[PATHMAX];
     int tries, lock_secs, autolock, min_pass;
-    int intel;                           /* naseptavac v editoru */
+    int intel, autorun;                  /* editor: naseptavac, spustit po ulozeni */
     int boot_mode, keyb, autoexec;       /* 0 logo, 1 vypis, 2 rychle; 0 podle AUTOEXEC, 1 CZ, 2 US */
 } Settings;
 extern Settings cfg;
@@ -285,7 +285,7 @@ void settings_defaults(Settings *s);
 int  settings_load(Settings *s);
 bool settings_need_relaunch(void);
 void settings_run(void);
-void settings_intel(bool on);            /* zapne naseptavac a hned to ulozi */
+void settings_editor(void);              /* hned ulozi volby editoru z cfg */
 
 /* ---- boot.c ---- */
 void klog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -295,6 +295,7 @@ void klog_print(void);
 const char *web_start(const char *path, int port, bool live, bool dirs);
 void web_stop(void);
 bool web_running(void);
+bool web_serves(const char *path);       /* zverejnuje server tenhle soubor? */
 void web_status(void);
 bool web_pc_url(char *b, int size);
 void web_poll(void);
@@ -351,6 +352,7 @@ char *pack_get(const char *name, int *len);          /* text ukonceny nulou; NUL
 typedef struct {
     bool used, ks;
     char name[33], cwd[PATHMAX], more[2048];         /* more = zacatek viceradkoveho prikazu */
+    char home[PATHMAX];                              /* slozka, kterou nenastavil uzivatel */
     u8 base;
     int x, y;                                        /* kurzor vuci oknu */
     Line line;
@@ -378,6 +380,7 @@ void terms_draw(TermSet *s);
 void terms_adopt(TermSet *s);                        /* prevezme, co uz na obrazovce je */
 int  terms_step(TermSet *s);                         /* jeden prikaz; 0, nebo klavesa pro okno okolo */
 void terms_run(TermSet *s, const char *path);        /* spusti soubor v aktivnim terminalu */
+void terms_go(TermSet *s, const char *dir, bool force);      /* slozka aktivniho; bez force jen kdyz si ji uzivatel nezmenil */
 
 /* ---- ksdoc.c: dokumentace vedle editoru ---- */
 enum { BOOK_KS, BOOK_HTML, BOOK_CSS, BOOK_JS, BOOK_SNIP, NBOOK };

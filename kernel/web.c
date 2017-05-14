@@ -423,6 +423,14 @@ void web_poll(void)
 /* ---- ovladani ---- */
 bool web_running(void) { return running; }
 
+bool web_serves(const char *path)
+{
+    int n = strlen(root);
+    if (!running) return false;
+    if (single) return !strcmp(root, path);
+    return n < 2 || (!strncmp(root, path, n) && path[n] == '\\');
+}
+
 void web_stop(void)
 {
     if (!running) return;

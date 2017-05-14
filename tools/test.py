@@ -520,8 +520,9 @@ def blokace(img, tmp):
     while 'Příliš' in vm.screen() and time.time() < end:
         time.sleep(.5)
     vm.type('pavel\nTajne123\n')
-    s = vm.wait('PŘIPRAVEN')
-    check('3× špatné heslo' in s and 'Nouzový start' in s, 'po blokaci se jde prihlasit a system na pokusy upozorni', s)
+    vm.wait('PŘIPRAVEN')
+    s = vm.wait('3× špatné heslo')                   # hlaska se vypise az po stavu
+    check('Nouzový start' in s, 'po blokaci se jde prihlasit a system na pokusy upozorni', s)
     s = vm.cmd('log')
     check('přihlášení zablokováno na 40 s' in s, 'blokace je v protokolu', s)
     return vm
@@ -1330,6 +1331,147 @@ def zalozky_text(vm):
     zalozky(vm)
 
 
+def autorun(vm):
+    """Terminal ve slozce otevreneho souboru, Autorun po ulozeni."""
+    text, pane = lambda: okna(vm)[0], lambda: okna(vm)[2]
+    vyzva = lambda: pane().rstrip().split('\n')[-1]
+    ceka = lambda co: cekej(lambda: vyzva() == co, f'vyzva {co!r}: ') and check(True, 'terminal: ' + co)
+    vm.key('f12')
+    vm.type('md pokus\nedit skripty\\ahoj.ks\n')
+    vm.wait('1 AHOJ.KS')
+    vm.key('f7')
+    ceka('C:\\SKRIPTY>')
+    check(pane().strip() == 'C:\\SKRIPTY>', 'jedina vyzva', pane())
+    vm.key('esc')
+    vm.wait('VKLÁDÁNÍ')
+    vm.key('ctrl-n')                                 # soubor v jine slozce: vyzva se prepise na miste
+    vm.type('\\pokus\\a.ks')
+    vm.key('ctrl-o')
+    vm.wait('Vytvořit ho?')
+    vm.key('ret')
+    vm.wait('2 A.KS')
+    vm.key('alt-tab')
+    ceka('C:\\POKUS>')
+    check(pane().strip() == 'C:\\POKUS>', 'zmena slozky neodradkuje', pane())
+    vm.type('cd \\web\n')
+    ceka('C:\\WEB>')
+    vm.keys('esc', 'ctrl-1')
+    cekej(lambda: 'Jak se' in text(), 'prvni zalozka')
+    vm.key('alt-tab')
+    vm.wait('F7Zavřít')
+    ceka('C:\\WEB>')                                 # CD uzivatele plati
+    vm.keys('f7')
+    vm.wait('VKLÁDÁNÍ')
+    vm.keys('f7')
+    ceka('C:\\SKRIPTY>')                             # nove otevreny je zase u souboru
+    vm.type('ec')
+    vm.key('alt-tab')
+    vm.wait('VKLÁDÁNÍ')
+    vm.keys('ctrl-2')
+    cekej(lambda: text().strip() == '', 'druha zalozka')
+    vm.key('alt-tab')
+    vm.wait('F7Zavřít')
+    vm.type('ho')
+    ceka('C:\\SKRIPTY>echo')                         # rozepsany prikaz zustane, kde je
+    vm.keys('esc', 'esc')
+    vm.wait('VKLÁDÁNÍ')
+    vm.key('ctrl-t')
+    vm.wait('Příkazový řádek')
+    vm.keys('down', 'ret')
+    vm.wait('Jméno záložky')
+    vm.key('ret')
+    vm.wait('2 KScript 2')
+    ceka('KS C:\\POKUS>')
+    vm.key('ctrl-w')
+    cekej(lambda: 'KScript 2' not in vm.screen(), 'zavreni')
+    vm.keys('f7')
+    vm.wait('VKLÁDÁNÍ')
+
+    # Autorun
+    vm.type('print("jedna", 6 * 7)')
+    vm.key('f2')
+    vm.wait('ULOŽENO')
+    check(pane() == '', 'vypnuty Autorun nic nespousti', vm.screen())
+    vm.key('f8')
+    vm.wait('Autorun')
+    vm.shot('40-autorun' if vm.w > 80 else '41-autorun-text')
+    vm.keys('a', 'ret')
+    vm.wait('ZAPNUTO')
+    vm.key('f8')
+    vm.wait('VKLÁDÁNÍ')
+    vm.key('f2')
+    cekej(lambda: '\njedna 42\n' in pane(), 'spusteni po F2')
+    ceka('C:\\POKUS>')
+    check('ULOŽENO' in vm.screen() and pane().count('jedna 42') == 1, 'po ulozeni se skript spusti jednou', vm.screen())
+    vm.keys('end', 'ret')
+    vm.type('print(neni)')
+    vm.keys('home', 'ctrl-s')
+    vm.wait('CHYBA, ŘÁDEK 2')
+    check('Neznámá proměnná neni' in pane() and 'Řádek 2/2  Sloupec 1' in vm.screen(), 'chyba je v terminalu i ve stavu, kurzor stoji', vm.screen())
+    vm.shot('42-autorun-chyba' if vm.w > 80 else '43-autorun-chyba-text')
+    vm.type('x = input("jak? ") #')
+    vm.key('f2')
+    vm.wait('čeká na vstup')
+    vm.type('dobre\n')
+    vm.wait('F7 = terminál')
+    vm.type('Q')
+    cekej(lambda: '#Qprint(neni)' in text(), 'psani po skriptu patri editoru')
+    check('jak? dobre' in pane(), 'vstup skriptu sel do terminalu', pane())
+    vm.key('f9')                                     # F9 uklada samo a nesmi spustit dvakrat
+    vm.wait('čeká na vstup')
+    vm.type('jednou\n')
+    vm.wait('F7 = terminál')
+    time.sleep(.5)
+    check('čeká na vstup' not in vm.screen() and pane().count('jak? jednou') == 1, 'F9 spusti skript jen jednou', pane())
+    vm.keys('ctrl-n')                                # obycejny text se jen ulozi
+    vm.type('poznamka')
+    vm.key('f2')
+    vm.wait('Název souboru')
+    vm.type('p.txt\n')
+    vm.wait('ULOŽENO')
+    pred = pane()
+    vm.key('ctrl-n')
+    vm.type('<p>stranka')
+    vm.key('f5')
+    vm.wait('Název souboru')
+    vm.type('\\pokus\\s.htm\n')
+    vm.wait('S.HTM', 30)
+    vm.wait('Otevřete v prohlížeči', 30)
+    vm.key('ret')
+    vm.type('X')
+    vm.key('f2')
+    vm.wait('ULOŽENO')
+    check('Otevřete' not in vm.screen() and pane() == pred, 'stranka: adresa jen poprve, pak se obnovuje sama', vm.screen())
+    vm.key('f10')
+    vm.wait('PŘIPRAVEN')
+    check('autorun=1' in vm.cmd('type \\system\\settings.cfg', 'autorun'), 'Autorun je ulozeny na disku')
+    vm.type('serve /stop\n')
+    vm.type('cls\n')
+
+
+def autorun_text(vm):
+    autorun(vm)
+
+
+def autorun_po(img, tmp):
+    vm = boot(img, tmp)
+    vm.key('f12')
+    vm.type('edit pokus\\b.bat\n')
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('@echo ze souboru')
+    vm.key('f2')
+    cekej(lambda: '\nze souboru\n' in okna(vm)[2], 'BAT po restartu')
+    check(True, 'Autorun prezije restart a spousti i .BAT')
+    vm.key('f8')
+    vm.wait('Autorun')
+    vm.keys('a', 'ret')
+    vm.wait('Autorun')
+    vm.keys('f8', 'f10')
+    vm.wait('PŘIPRAVEN')
+    check('autorun=0' in vm.cmd('type \\system\\settings.cfg', 'autorun'), 'vypnuti se taky ulozi')
+    return vm
+
+
 def inteligence(vm):
     text = lambda: okna(vm)[0]
     vm.key('f12')
@@ -1838,10 +1980,10 @@ def po_restartu(img, tmp):
 
 
 PARTS = [nastaveni, sprava, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, inteligence, pomucky,
+         jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          server]
-TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text]
-AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po}
+TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text]
+AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po, autorun: autorun_po}
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()

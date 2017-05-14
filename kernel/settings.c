@@ -31,7 +31,7 @@ static const struct { const char *key; u8 kind; u16 off; int min, max; } keys[] 
     { "web_obnova", K_NUM, F(web_live), 0, 1 }, { "web_vypis", K_NUM, F(web_list), 0, 1 },
     { "pokusy", K_NUM, F(tries), 1, 20 }, { "blokace", K_NUM, F(lock_secs), 5, 3600 }, { "zamek_minut", K_NUM, F(autolock), 0, 240 },
     { "min_heslo", K_NUM, F(min_pass), 4, 20 }, { "start", K_NUM, F(boot_mode), 0, 2 }, { "klavesnice", K_NUM, F(keyb), 0, 2 },
-    { "autoexec", K_NUM, F(autoexec), 0, 1 }, { "inteligence", K_NUM, F(intel), 0, 1 },
+    { "autoexec", K_NUM, F(autoexec), 0, 1 }, { "inteligence", K_NUM, F(intel), 0, 1 }, { "autorun", K_NUM, F(autorun), 0, 1 },
 };
 #define NKEYS (int)(sizeof keys / sizeof *keys)
 
@@ -94,11 +94,12 @@ static int save(const Settings *s)
     return sys_write(PATH, t, n);
 }
 
-void settings_intel(bool on)
+void settings_editor(void)
 {
     Settings s;
     settings_load(&s);
-    s.intel = cfg.intel = on;
+    s.intel = cfg.intel;
+    s.autorun = cfg.autorun;
     int r = save(&s);
     if (r) ui_msg("Nastavení nelze uložit", fs_error(r), true);
 }
@@ -144,6 +145,7 @@ static const Item items[] = {
     { C_BOOT, T_PICK, F(keyb), "Klávesnice", keybs, 0, 0, "", "Rozložení po startu. F12 ho přepíná kdykoliv." },
     { C_BOOT, T_BOOL, F(autoexec), "Spouštět AUTOEXEC.BAT", NULL, 0, 0, "", "Dávka s příkazy, které se provedou po každém startu." },
     { C_EDIT, T_BOOL, F(intel), "Inteligence", NULL, 0, 0, "", "Editor při psaní napovídá slova, značky a vlastnosti, Tab je doplní. Přepíná se i v editoru: F8, Inteligence." },
+    { C_EDIT, T_BOOL, F(autorun), "Autorun", NULL, 0, 0, "", "Každé uložení v editoru soubor hned spustí: skript .KS a .BAT v terminálu, stránku přes HTTP server." },
     { C_BOOT, T_RESET, 0, "Obnovit výchozí nastavení", NULL, 0, 0, "", "Vrátí všechny hodnoty na všech stránkách. Účty zůstanou." },
 };
 #define NITEMS (int)(sizeof items / sizeof *items)
@@ -381,6 +383,7 @@ static bool store(void)                             /* true = zavrit okno */
     if (r) { ui_msg("Nastavení nelze uložit", fs_error(r), true); return false; }
     disk = ed;
     cfg.intel = ed.intel;
+    cfg.autorun = ed.autorun;
     log_event("AUDIT", "změněno nastavení systému");
     r = ui_ask("Nastavení uloženo", "Změny se projeví po restartu.\nRestartovat teď?", "Restartovat|Později", false);
     if (r == 0) { log_event("INFO", "restart systému"); reboot(); }
