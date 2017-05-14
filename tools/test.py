@@ -931,7 +931,7 @@ def terminal(vm):
     vm.type('echo ru')
     vm.wait('>echo ru')
     pred = pane()
-    for zpet, tam in (('esc', None), ('alt-tab', 'alt-tab'), ('ctrl-tab', 'f7')):
+    for zpet, tam in (('esc', None), ('alt-t', 'alt-t'), ('ctrl-tab', 'f7')):
         if zpet == 'esc':                           # rozepsany radek Esc nejdriv smaze, proto jinudy
             continue
         vm.key(zpet)
@@ -954,9 +954,9 @@ def terminal(vm):
         return len({vm.raw()[(y * vm.w + vm.w - 1) * 2:][:2] for _ in range(24) if not time.sleep(.06)}) == 2
     dole = vm.h - 1 - vm.h // 3 + 2
     check(blika(dole) and not blika(5), 'blika okraj terminalu')
-    vm.key('alt-tab')
+    vm.key('alt-t')
     vm.wait('VKLÁDÁNÍ')
-    check(blika(5) and not blika(dole), 'po Alt+Tab blika okraj editoru')
+    check(blika(5) and not blika(dole), 'po Alt+T blika okraj editoru')
     vm.key('f7')
     vm.wait('F7Zavřít')
 
@@ -1350,14 +1350,14 @@ def autorun(vm):
     vm.wait('Vytvořit ho?')
     vm.key('ret')
     vm.wait('2 A.KS')
-    vm.key('alt-tab')
+    vm.key('alt-t')
     ceka('C:\\POKUS>')
     check(pane().strip() == 'C:\\POKUS>', 'zmena slozky neodradkuje', pane())
     vm.type('cd \\web\n')
     ceka('C:\\WEB>')
     vm.keys('esc', 'ctrl-1')
     cekej(lambda: 'Jak se' in text(), 'prvni zalozka')
-    vm.key('alt-tab')
+    vm.key('alt-t')
     vm.wait('F7Zavřít')
     ceka('C:\\WEB>')                                 # CD uzivatele plati
     vm.keys('f7')
@@ -1365,11 +1365,11 @@ def autorun(vm):
     vm.keys('f7')
     ceka('C:\\SKRIPTY>')                             # nove otevreny je zase u souboru
     vm.type('ec')
-    vm.key('alt-tab')
+    vm.key('alt-t')
     vm.wait('VKLÁDÁNÍ')
     vm.keys('ctrl-2')
     cekej(lambda: text().strip() == '', 'druha zalozka')
-    vm.key('alt-tab')
+    vm.key('alt-t')
     vm.wait('F7Zavřít')
     vm.type('ho')
     ceka('C:\\SKRIPTY>echo')                         # rozepsany prikaz zustane, kde je
@@ -1780,7 +1780,7 @@ def relace_po(img, tmp, **druhe):
         check([bez(r) for r in ted] == [bez(r) for r in pred], 'obrazovka je stejna jako pred vypnutim', '\n'.join(pred + ted))
         vm.shot('47-relace')
     check('*Nový' in vm.screen() and 'SMAZ' not in vm.screen() and '#jmeno' in panel().split('─')[-1], 'zalozky a vybrane heslo', vm.screen())
-    vm.keys('alt-tab')                               # menu -> editor
+    vm.keys('alt-t')                               # menu -> editor
     vm.wait('VKLÁDÁNÍ')
     vm.type('!')
     cekej(lambda: '\nbez jmena!\n' in text(), 'neulozeny text i s kurzorem')

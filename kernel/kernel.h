@@ -128,7 +128,7 @@ enum {
     KEY_INS, KEY_DEL,
     KEY_F1 = 0x120, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10,
     KEY_F11, KEY_F12,
-    KEY_NEXTWIN = 0x140, KEY_NEXTTAB, KEY_TAB1 = 0x150,     /* Alt+Tab nebo Ctrl+Tab, Ctrl+mezera, Ctrl+1.. */
+    KEY_NEXTWIN = 0x140, KEY_NEXTTAB, KEY_TAB1 = 0x150,     /* Alt+T nebo Ctrl+Tab, Ctrl+mezera, Ctrl+1.. */
     K_SHIFT = 0x1000, K_CTRL = 0x2000, K_ALT = 0x4000,  /* modifikatory u specialnich klaves */
     KEY_ESC = 27, KEY_ENTER = 13, KEY_TAB = 9, KEY_BS = 8
 };

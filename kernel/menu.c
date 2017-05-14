@@ -30,9 +30,9 @@ const char *panel_title(void) { return panel == P_MENU ? "Menu" : panel == P_WOR
 
 const char *panel_hint(void)
 {
-    if (panel == P_MENU) return "\x18\x19 Výběr|Enter Potvrdit|Alt+Tab Okno|Esc Do editoru|F8 Zavřít";
-    if (panel == P_WORDS) return "\x18\x19 Výběr|\x1b\x1a Slovník|Enter Vložit|Alt+Tab Okno|Esc Menu";
-    return "\x18\x19 Výběr|\x1b\x1a Skupina|Enter Vložit příklad|Alt+Tab Okno|Esc Menu";
+    if (panel == P_MENU) return "\x18\x19 Výběr|Enter Potvrdit|Alt+T Okno|Esc Do editoru|F8 Zavřít";
+    if (panel == P_WORDS) return "\x18\x19 Výběr|\x1b\x1a Slovník|Enter Vložit|Alt+T Okno|Esc Menu";
+    return "\x18\x19 Výběr|\x1b\x1a Skupina|Enter Vložit příklad|Alt+T Okno|Esc Menu";
 }
 
 /* ---- slova ---- */

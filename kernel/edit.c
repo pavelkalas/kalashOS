@@ -331,13 +331,13 @@ static void hints(void)
 {
     if (focus == F_PANEL) { ui_footer(panel_hint(), "MENU", 0x2F); return; }
     if (focus == F_TERM) {
-        ui_footer(SCR_W < 100 ? "Esc Editor|F7 Zavřít|F8 Menu|Alt+Tab Okno|Ctrl+Mezera Další"
-                              : "Esc Do editoru|F7 Zavřít terminál|F8 Menu|Alt+Tab Další okno|Ctrl+Mezera Další terminál|Ctrl+T Nový", "TERMINÁL", 0x2F);
+        ui_footer(SCR_W < 100 ? "Esc Editor|F7 Zavřít|F8 Menu|Alt+T Okno|Ctrl+Mezera Další"
+                              : "Esc Do editoru|F7 Zavřít terminál|F8 Menu|Alt+T Další okno|Ctrl+Mezera Další terminál|Ctrl+T Nový", "TERMINÁL", 0x2F);
         return;
     }
     const char *st = note ? note : D->ro ? "JEN PRO ČTENÍ" : D->ovr ? "PŘEPISOVÁNÍ" : "VKLÁDÁNÍ";
     ui_footer(SCR_W < 100 ? "F2 Uložit|F7 Terminál|F8 Menu|F9 Spustit|F10 Konec"
-                          : "F1 Pomoc|F2 Uložit|F3 Hledat|F6 Docs|F7 Terminál|F8 Menu|F9 Spustit|Alt+Tab Další okno|F10 Konec",
+                          : "F1 Pomoc|F2 Uložit|F3 Hledat|F6 Docs|F7 Terminál|F8 Menu|F9 Spustit|Alt+T Další okno|F10 Konec",
               st, note ? note_attr : 0x2F);
 }
 
@@ -838,7 +838,7 @@ static void set_focus(int f)
     intel_hide();
 }
 
-static void next_window(void)                       /* Alt+Tab: editor, terminal, panel */
+static void next_window(void)                       /* Alt+T: editor, terminal, panel */
 {
     int f = focus;
     do f = (f + 1) % 3; while ((f == F_TERM && !th) || (f == F_PANEL && !panel));
@@ -989,7 +989,7 @@ static void help(void)
     ui_msg("Nápověda editoru",
         "F2 uložit   F5 uložit jako   Ctrl+O otevřít   Ctrl+N nová záložka\n"
         "Ctrl+W zavřít záložku   Ctrl+Mezera, Ctrl+1 až 9 přepnout záložku\n"
-        "Alt+Tab nebo Ctrl+Tab  další okno: editor, terminál, menu\n"
+        "Alt+T nebo Ctrl+Tab    další okno: editor, terminál, menu\n"
         "F6 dokumentace slova   F7 terminál   F8 menu   Ctrl+T nový terminál\n"
         "F9 spustit skript nebo náhled webu   Shift+F9 na celé obrazovce\n"
         "F3 hledat   F4 další   Ctrl+L nahradit   Ctrl+G na řádek\n"

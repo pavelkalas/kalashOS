@@ -53,7 +53,7 @@ Editor a weby:
                        Autorun (každé uložení soubor hned spustí)
   F6                   dokumentace slova pod kurzorem
   F7                   terminál pod textem, ve složce souboru
-  Alt+Tab, Ctrl+Tab    další okno: editor, terminál, menu
+  Alt+T, Ctrl+Tab      další okno: editor, terminál, menu
   Ctrl+N, Ctrl+T       nová záložka editoru, nový terminál
   Ctrl+Mezera, Ctrl+1  přepnutí záložky
   Ctrl+O               otevře soubor napsaný v nové záložce, jinak výběr

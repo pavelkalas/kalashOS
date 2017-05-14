@@ -23,7 +23,7 @@ uložené soubory zůstanou.
 |---|---|
 | Terminál | F1 nápověda, F2 Kalash Commander, F3 poslední příkaz, F4 editor, F5 monitor systému, Tab doplnění, ↑↓ historie, PgUp předchozí výpis |
 | Terminály v záložkách | Ctrl+T nový, Ctrl+Mezera další, Ctrl+1 až 5 přímo, Ctrl+R přejmenovat, Ctrl+W zavřít |
-| Editor | F2 uložit, F6 dokumentace, F7 terminál, F8 menu, F9 spustit nebo náhled webu, Alt+Tab další okno, F1 všechny klávesy |
+| Editor | F2 uložit, F6 dokumentace, F7 terminál, F8 menu, F9 spustit nebo náhled webu, Alt+T další okno, F1 všechny klávesy |
 | Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor |
 | Všude | F12 klávesnice CZ/US |
 
@@ -59,8 +59,8 @@ Dokud F6 nestisknete, prázdný terminál rozdělanou práci nepřepíše.
 
 ## Editor
 
-Na obrazovce je najednou editor, vpravo menu (F8) a dole terminál (F7). Alt+Tab mezi nimi přepíná,
-okraj aktivního okna bliká. Windows si Alt+Tab obvykle nechají pro sebe, proto totéž dělá Ctrl+Tab.
+Na obrazovce je najednou editor, vpravo menu (F8) a dole terminál (F7). Alt+T mezi nimi přepíná
+(totéž dělá Ctrl+Tab), okraj aktivního okna bliká.
 Nahoře je celá cesta k souboru a klávesy, dole řádek a sloupec.
 
 **Záložky.** Editor jich má až 9, terminál 5. Ctrl+Mezera a Ctrl+číslo přepínají záložky aktivního

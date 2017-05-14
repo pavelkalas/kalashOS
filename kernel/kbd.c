@@ -123,7 +123,7 @@ void kbd_irq(void)
     switch (sc) {
     case 0x01: dead = 0; push(KEY_ESC); return;
     case 0x0E: dead = 0; push(KEY_BS); return;
-    case 0x0F: push(alt || ctrl ? KEY_NEXTWIN : shift_l || shift_r ? KEY_TAB | K_SHIFT : KEY_TAB); return;
+    case 0x0F: if (!alt) push(ctrl ? KEY_NEXTWIN : shift_l || shift_r ? KEY_TAB | K_SHIFT : KEY_TAB); return;     /* Alt+Tab patri Windows */
     case 0x1C: push(KEY_ENTER); return;
     case 0x39: if (ctrl) push(KEY_NEXTTAB); else push_char(' ', false); return;
     case 0x37: push_char('*', false); return;
@@ -147,7 +147,7 @@ void kbd_irq(void)
         }
         return;
     }
-    if (alt) return;
+    if (alt) { if (base == 't') push(KEY_NEXTWIN); return; }
     c = sh ? (kbd_cz ? cz_shift : us_shift)[i] : base;
     if (kbd_caps) {
         if (!sh) c = toup(c);
