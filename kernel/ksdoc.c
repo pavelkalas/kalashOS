@@ -8,7 +8,7 @@ typedef struct { const char *group, *name, *syntax, *params, *desc, *example; } 
 static const Doc docs[] = {
 /* DOCS */
 { "Základy jazyka", "promenne", "jmeno = hodnota", "",
-  "Proměnná vznikne prvním přiřazením. Hodnota je celé číslo, text, pole nebo null. Zkrácené zápisy: += -= *= /= %=. Pomocí let vznikne ve funkci vždy místní proměnná.",
+  "Proměnná vznikne prvním přiřazením. Hodnota je celé číslo, text, pole, mapa nebo null. Zkrácené zápisy: += -= *= /= %=. Pomocí let vznikne ve funkci vždy místní proměnná.",
   "x = 5\njmeno = \"Pavel\"\nx += 2\nprint(jmeno, x)\n" },
 { "Základy jazyka", "komentar", "# text   nebo   // text", "",
   "Zbytek řádku se při spuštění přeskočí.",
@@ -42,6 +42,21 @@ static const Doc docs[] = {
 { "Základy jazyka", "uvozovky", "\"text\"   nebo   'text'", "\\n nový řádek   \\t tabulátor   \\\" uvozovka\n\\\\ zpětné lomítko   \\x41 znak podle kódu",
   "V dvojitých uvozovkách platí sekvence se zpětným lomítkem, v jednoduchých se text bere doslova. Hodí se pro cesty.",
   "print(\"první\\ndruhý\")\nprint('C:\\SKRIPTY')\n" },
+{ "Základy jazyka", "mapa", "m = {klic: hodnota, ...}   m.klic   m[\"klic\"]", "klic   jméno, číslo, nebo text v uvozovkách",
+  "Hodnoty uložené pod jmény. Chybějící klíč vrátí null a u += začíná jako prázdný. Cyklus for k in m projde klíče. Předává se odkazem jako pole.",
+  "clovek = {jmeno: \"Eva\", vek: 30}\nclovek.vek += 1\nclovek[\"mesto\"] = \"Brno\"\nfor k in clovek { print(k, \"=\", clovek[k]) }\npocty = {}\nfor z in \"abraka\" { pocty[z] += 1 }\nprint(pocty)\n" },
+{ "Základy jazyka", "podmineny", "podmínka ? hodnota1 : hodnota2", "",
+  "Zkrácené if, které vrací hodnotu.",
+  "n = 7\nprint(n, n % 2 ? \"je liché\" : \"je sudé\")\n" },
+{ "Základy jazyka", "try", "try { ... } catch chyba { ... }", "chyba   nepovinná proměnná s textem chyby",
+  "Když v prvním bloku nastane chyba, skript neskončí, ale pokračuje druhým blokem. Hodí se pro soubory a síť. Ctrl+C zachytit nejde.",
+  "try {\n    print(read(\"NENI.TXT\"))\n} catch chyba {\n    print(\"nešlo to:\", chyba)\n}\nprint(\"jedeme dál\")\n" },
+{ "Základy jazyka", "error", "error(text)", "text   popis chyby",
+  "Vyvolá vlastní chybu. Bez try ukončí skript a vypíše řádek.",
+  "func podil(a, b) {\n    if b == 0 { error(\"nulou dělit nejde\") }\n    return a / b\n}\ntry { print(podil(6, 0)) } catch e { print(e) }\n" },
+{ "Základy jazyka", "call", "call(jmeno, a, b, ...)", "jmeno   název funkce jako text\na, b    její parametry",
+  "Zavolá funkci, jejíž jméno je v proměnné.",
+  "func plus(a, b) { return a + b }\nfunc krat(a, b) { return a * b }\nfor f in [\"plus\", \"krat\"] { print(f, call(f, 3, 4)) }\n" },
 
 { "Obrazovka", "print", "print(a, b, ...)", "a, b   cokoli; oddělí se mezerou",
   "Vypíše hodnoty a přejde na nový řádek.", "print(\"Součet:\", 2 + 3)\nprint()\n" },
@@ -58,13 +73,22 @@ static const Doc docs[] = {
   "for b = 1 to 15 {\n    color(b)\n    out(b + \" \")\n}\ncolor(0x1E)\nprint(\"žlutá na modré\")\ncolor()\n" },
 { "Obrazovka", "box", "box(x, y, sirka, vyska, titulek)", "x, y     levý horní roh\ntitulek  nepovinný",
   "Nakreslí dvojitý rámeček aktuální barvou.", "cls()\nbox(5, 2, 30, 6, \"MENU\")\nput(8, 4, \"1 - Start\")\n" },
-{ "Obrazovka", "width", "width()", "", "Počet sloupců obrazovky (150, v textovém režimu 80).", "print(repeat(\"-\", width() - 1))\n" },
-{ "Obrazovka", "height", "height()", "", "Počet použitelných řádků obrazovky.", "print(\"řádků:\", height())\n" },
+{ "Obrazovka", "width", "width()", "", "Počet sloupců obrazovky (128, v textovém režimu 80).", "print(repeat(\"-\", width() - 1))\n" },
+{ "Obrazovka", "height", "height()", "", "Počet použitelných řádků. V terminálu pod editorem jich je méně, proto se jím vyplatí řídit.", "print(\"řádků:\", height())\n" },
 { "Obrazovka", "cursor", "cursor(zapnout)", "zapnout   1 nebo 0", "Ukáže nebo skryje blikající kurzor.", "cursor(1)\nsleep(300)\ncursor(0)\n" },
 { "Obrazovka", "msg", "msg(titulek, text)", "titulek, text   \\n v textu zalomí řádek",
   "Okno se zprávou, čeká na potvrzení.", "msg(\"Hotovo\", \"Vše proběhlo\\nv pořádku.\")\n" },
 { "Obrazovka", "ask", "ask(titulek, otazka)", "titulek, otazka   texty",
   "Okno s volbou Ano/Ne. Vrátí 1 pro Ano, jinak 0.", "if ask(\"Dotaz\", \"Pokračovat?\") {\n    print(\"jedeme dál\")\n}\n" },
+{ "Obrazovka", "menu", "menu(titulek, polozky)", "polozky   pole textů",
+  "Okno s nabídkou. Vrátí pořadí vybrané položky od 0, nebo -1 po Esc.",
+  "v = menu(\"Co dál?\", [\"Nová hra\", \"Nastavení\", \"Konec\"])\nprint(v < 0 ? \"nic\" : \"vybráno \" + v)\n" },
+{ "Obrazovka", "fill", "fill(x, y, sirka, vyska, znak)", "x, y   levý horní roh od 0\nznak   jeden znak",
+  "Vyplní obdélník znakem v aktuální barvě.",
+  "cls()\ncolor(0x1F)\nfill(5, 2, 30, 5, \" \")\nput(8, 4, \"modrá plocha\")\ncolor()\n" },
+{ "Obrazovka", "progress", "progress(x, y, sirka, procenta)", "x, y       začátek pruhu\nprocenta   0 až 100",
+  "Nakreslí ukazatel průběhu.",
+  "cls()\nfor p = 0 to 100 step 5 {\n    progress(2, 3, 40, p)\n    sleep(20)\n}\n" },
 
 { "Vstup a čas", "input", "input(vyzva)", "vyzva   nepovinný text před zadáním",
   "Načte řádek z klávesnice jako text. Číslo z něj udělá int.", "jmeno = input(\"Jméno: \")\nprint(\"Ahoj \" + jmeno)\n" },
@@ -77,12 +101,15 @@ static const Doc docs[] = {
 { "Vstup a čas", "time", "time()", "", "Čas jako text HH:MM:SS.", "print(sub(time(), 0, 5))\n" },
 { "Vstup a čas", "ticks", "ticks()", "", "Milisekundy od startu systému. Rozdíl dvou hodnot změří, jak dlouho něco trvalo.",
   "t = ticks()\nfor i = 1 to 5000 { }\nprint(\"trvalo\", ticks() - t, \"ms\")\n" },
+{ "Vstup a čas", "now", "now()", "",
+  "Aktuální datum a čas jako mapa s klíči rok, mesic, den, hodina, minuta, sekunda a tyden (1 = pondělí).",
+  "dny = [\"po\", \"út\", \"st\", \"čt\", \"pá\", \"so\", \"ne\"]\nt = now()\nprint(dny[t.tyden - 1], t.den, t.mesic, t.rok)\n" },
 
-{ "Texty", "len", "len(x)", "x   text nebo pole", "Počet znaků textu nebo prvků pole.", "print(len(\"ahoj\"), len([1, 2]))\n" },
+{ "Texty", "len", "len(x)", "x   text, pole nebo mapa", "Počet znaků textu, prvků pole nebo klíčů mapy.", "print(len(\"ahoj\"), len([1, 2]))\n" },
 { "Texty", "str", "str(x)", "x   cokoli", "Převede hodnotu na text.", "s = str(42)\nprint(s + s)\n" },
-{ "Texty", "int", "int(text)", "text   číslo zapsané jako text", "Převede text na číslo. Když to číslo není, vrátí null.",
+{ "Texty", "int", "int(text)", "text   číslo zapsané jako text, i \"0xFF\"", "Převede text na číslo. Když to číslo není, vrátí null.",
   "n = int(\"42\")\nprint(n + 1)\nif int(\"abc\") == null { print(\"to není číslo\") }\n" },
-{ "Texty", "type", "type(x)", "x   cokoli", "Druh hodnoty: \"číslo\", \"text\", \"pole\" nebo \"null\".", "print(type(5), type(\"a\"), type([]))\n" },
+{ "Texty", "type", "type(x)", "x   cokoli", "Druh hodnoty: \"číslo\", \"text\", \"pole\", \"mapa\" nebo \"null\".", "print(type(5), type(\"a\"), type([]))\n" },
 { "Texty", "upper", "upper(text)", "text   text", "Převede na velká písmena, i česká.", "print(upper(\"příliš\"))\n" },
 { "Texty", "lower", "lower(text)", "text   text", "Převede na malá písmena, i česká.", "print(lower(\"KŮŇ\"))\n" },
 { "Texty", "sub", "sub(text, od, delka)", "od      první znak od 0; záporné od konce\ndelka   nepovinná, jinak do konce",
@@ -100,6 +127,27 @@ static const Doc docs[] = {
 { "Texty", "repeat", "repeat(text, kolikrat)", "kolikrat   číslo", "Zopakuje text.", "print(repeat(\"=\", 20))\n" },
 { "Texty", "chr", "chr(kod)", "kod   0 až 255 (kódování CP852)", "Znak podle kódu.", "print(chr(65), chr(3), chr(219))\n" },
 { "Texty", "asc", "asc(text)", "text   použije se první znak", "Kód znaku.", "print(asc(\"A\"))\n" },
+{ "Texty", "format", "format(vzor, a, b, ...)", "vzor   {} vloží hodnotu, {8} ji zarovná vlevo\n       na 8 znaků, {-8} vpravo",
+  "Sestaví text podle vzoru.",
+  "print(format(\"{} má {} let\", \"Eva\", 30))\nfor r in [[\"rohlík\", 3], [\"chléb\", 42]] { print(format(\"{10}{-5} Kč\", r[0], r[1])) }\n" },
+{ "Texty", "starts", "starts(text, zacatek)", "zacatek   text",
+  "Vrátí 1, když text tímto začíná.",
+  "print(starts(\"https://a.cz\", \"https\"))\n" },
+{ "Texty", "ends", "ends(text, konec)", "konec   text",
+  "Vrátí 1, když text tímto končí.",
+  "for f in files() { if ends(f, \".KS\") { out(f + \" \") } }\nprint()\n" },
+{ "Texty", "count", "count(kde, co)", "kde   text nebo pole\nco    hledaný text nebo prvek",
+  "Spočítá výskyty.",
+  "print(count(\"abraka\", \"a\"), count([1, 2, 1], 1))\n" },
+{ "Texty", "center", "center(x, sirka)", "sirka   počet znaků",
+  "Doplní mezerami tak, aby byl text uprostřed.",
+  "print(\"[\" + center(\"střed\", 15) + \"]\")\n" },
+{ "Texty", "json_parse", "json_parse(text)", "text   data ve formátu JSON",
+  "Převede JSON na mapy a pole. true a false budou 1 a 0, necelé nebo příliš velké číslo zůstane textem.",
+  "d = json_parse('{\"jmeno\": \"Eva\", \"znamky\": [1, 2], \"prumer\": 1.5}')\nprint(d.jmeno, d.znamky[0], d.prumer)\n" },
+{ "Texty", "json_text", "json_text(x)", "x   mapa, pole, text, číslo",
+  "Převede hodnotu na JSON. S json_parse tak jdou data uložit do souboru a zase načíst.",
+  "ukoly = [{co: \"nakoupit\", hotovo: 0}]\nwrite(\"TMP.JSN\", json_text(ukoly))\nprint(json_parse(read(\"TMP.JSN\"))[0].co)\nremove(\"TMP.JSN\")\n" },
 
 { "Pole a čísla", "push", "push(pole, a, b, ...)", "a, b   přidávané hodnoty", "Přidá prvky na konec pole a vrátí novou délku.",
   "p = []\npush(p, \"a\", \"b\")\nprint(p)\n" },
@@ -107,11 +155,82 @@ static const Doc docs[] = {
   "p = [1, 2, 3]\nprint(pop(p), pop(p, 0), p)\n" },
 { "Pole a čísla", "array", "array(pocet, hodnota)", "pocet     počet prvků\nhodnota   nepovinná, jinak 0", "Vytvoří pole dané délky.",
   "p = array(5, 0)\np[2] = 7\nprint(p)\n" },
-{ "Pole a čísla", "sort", "sort(pole)", "pole   samá čísla, nebo samé texty", "Vrátí nové seřazené pole, původní nezmění.", "print(sort([3, 1, 2]))\n" },
+{ "Pole a čísla", "sort", "sort(pole, funkce)", "pole     samá čísla, nebo samé texty\nfunkce   nepovinné jméno funkce(a, b), která vrátí 1,\n         když má být a před b",
+  "Vrátí nové seřazené pole, původní nezmění.",
+  "func starsi(a, b) { return a.vek > b.vek }\nprint(sort([3, 1, 2]))\nlide = [{jmeno: \"Eva\", vek: 30}, {jmeno: \"Jan\", vek: 41}]\nfor c in sort(lide, \"starsi\") { print(c.jmeno, c.vek) }\n" },
 { "Pole a čísla", "abs", "abs(n)", "n   číslo", "Absolutní hodnota.", "print(abs(-5))\n" },
 { "Pole a čísla", "min", "min(a, b, ...)", "a, b   čísla", "Nejmenší z čísel.", "print(min(4, 2, 8))\n" },
 { "Pole a čísla", "max", "max(a, b, ...)", "a, b   čísla", "Největší z čísel.", "print(max(4, 2, 8))\n" },
 { "Pole a čísla", "rnd", "rnd(n)", "n   kladné číslo", "Náhodné číslo od 0 do n-1.", "print(\"Kostka:\", rnd(6) + 1)\n" },
+{ "Pole a čísla", "range", "range(od, do, krok)", "krok   nepovinný, jinak 1",
+  "Pole čísel, krajní hodnoty včetně.",
+  "print(range(1, 5), range(10, 0, -5))\n" },
+{ "Pole a čísla", "insert", "insert(pole, index, hodnota)", "index   kam vložit; délka pole = na konec",
+  "Vloží prvek doprostřed a vrátí novou délku.",
+  "p = [1, 3]\ninsert(p, 1, 2)\nprint(p)\n" },
+{ "Pole a čísla", "slice", "slice(pole, od, pocet)", "od      první prvek od 0; záporné od konce\npocet   nepovinný, jinak do konce",
+  "Vrátí část pole jako nové pole.",
+  "p = range(1, 9)\nprint(slice(p, 2, 3), slice(p, -2))\n" },
+{ "Pole a čísla", "reverse", "reverse(x)", "x   pole nebo text",
+  "Vrátí obrácené pořadí.",
+  "print(reverse([1, 2, 3]), reverse(\"kobyla\"))\n" },
+{ "Pole a čísla", "shuffle", "shuffle(pole)", "pole   pole",
+  "Vrátí pole v náhodném pořadí.",
+  "print(shuffle(range(1, 6)))\n" },
+{ "Pole a čísla", "sum", "sum(pole)", "pole   samá čísla",
+  "Součet prvků.",
+  "print(sum([1, 2, 3]))\n" },
+{ "Pole a čísla", "map", "map(pole, funkce)", "funkce   jméno funkce s jedním parametrem",
+  "Pošle každý prvek funkci a vrátí pole výsledků.",
+  "func dvakrat(x) { return x * 2 }\nprint(map([1, 2, 3], \"dvakrat\"), map([\"a\", \"b\"], \"upper\"))\n" },
+{ "Pole a čísla", "filter", "filter(pole, funkce)", "funkce   jméno funkce, která vrátí 1 nebo 0",
+  "Vrátí jen prvky, pro které funkce platí.",
+  "func sude(x) { return x % 2 == 0 }\nprint(filter(range(1, 10), \"sude\"))\n" },
+{ "Pole a čísla", "reduce", "reduce(pole, funkce, zacatek)", "funkce    jméno funkce(mezivýsledek, prvek)\nzacatek   první mezivýsledek",
+  "Spojí všechny prvky do jedné hodnoty.",
+  "func krat(a, b) { return a * b }\nprint(\"5! =\", reduce(range(1, 5), \"krat\", 1))\n" },
+{ "Pole a čísla", "clone", "clone(x)", "x   pole nebo mapa",
+  "Vytvoří samostatnou kopii i s vnořenými daty.",
+  "a = [1, [2, 3]]\nb = clone(a)\nb[1][0] = 9\nprint(a, b)\n" },
+{ "Pole a čísla", "keys", "keys(mapa)", "mapa   mapa",
+  "Pole klíčů v pořadí, jak vznikly.",
+  "print(sort(keys({b: 1, a: 2})))\n" },
+{ "Pole a čísla", "values", "values(mapa)", "mapa   mapa",
+  "Pole hodnot mapy.",
+  "print(sum(values({a: 1, b: 2})))\n" },
+{ "Pole a čísla", "has", "has(kde, co)", "kde   mapa, pole nebo text\nco    klíč, prvek nebo část textu",
+  "Vrátí 1, když tam je, jinak 0.",
+  "m = {a: 1}\nprint(has(m, \"a\"), has([1, 2], 3), has(\"ahoj\", \"ho\"))\n" },
+{ "Pole a čísla", "del", "del(mapa, klic)", "klic   text",
+  "Smaže klíč z mapy. Vrátí 1, když existoval.",
+  "m = {a: 1, b: 2}\ndel(m, \"a\")\nprint(m)\n" },
+{ "Pole a čísla", "pow", "pow(a, n)", "n   nezáporný mocnitel",
+  "Mocnina.",
+  "print(pow(2, 10))\n" },
+{ "Pole a čísla", "sqrt", "sqrt(n)", "n   nezáporné číslo",
+  "Odmocnina zaokrouhlená dolů.",
+  "print(sqrt(144), sqrt(10))\n" },
+{ "Pole a čísla", "hex", "hex(n)", "n   číslo",
+  "Zápis v šestnáctkové soustavě. Zpátky převede int(\"0x\" + text).",
+  "print(hex(255), int(\"0xFF\"))\n" },
+{ "Pole a čísla", "bin", "bin(n)", "n   číslo",
+  "Zápis ve dvojkové soustavě.",
+  "print(bin(10))\n" },
+{ "Pole a čísla", "band", "band(a, b)", "a, b   čísla",
+  "Bitový součin (AND).",
+  "print(band(12, 10))\n" },
+{ "Pole a čísla", "bor", "bor(a, b)", "a, b   čísla",
+  "Bitový součet (OR).",
+  "print(bor(12, 10))\n" },
+{ "Pole a čísla", "bxor", "bxor(a, b)", "a, b   čísla",
+  "Bitový výlučný součet (XOR).",
+  "print(bxor(12, 10))\n" },
+{ "Pole a čísla", "shl", "shl(a, n)", "a, n   čísla",
+  "Bitový posun doleva o n míst.",
+  "print(shl(1, 8))\n" },
+{ "Pole a čísla", "shr", "shr(a, n)", "a, n   čísla",
+  "Bitový posun doprava o n míst.",
+  "print(shr(256, 4))\n" },
 
 { "Soubory", "read", "read(soubor)", "soubor   cesta, nejvýš 1 MB", "Vrátí obsah souboru jako text s konci řádků \\n. Když soubor chybí, skript skončí chybou.",
   "write(\"TMP.TXT\", \"jedna\\ndva\")\nfor radek in split(read(\"TMP.TXT\"), \"\\n\") {\n    print(radek)\n}\nremove(\"TMP.TXT\")\n" },
@@ -122,12 +241,24 @@ static const Doc docs[] = {
 { "Soubory", "exists", "exists(cesta)", "cesta   soubor nebo adresář", "Vrátí 1, když cesta existuje, jinak 0.", "if not exists(\"NENI.TXT\") { print(\"nemám ho\") }\n" },
 { "Soubory", "isdir", "isdir(cesta)", "cesta   soubor nebo adresář", "Vrátí 1 pro adresář, jinak 0.", "print(isdir('\\'))\n" },
 { "Soubory", "size", "size(soubor)", "soubor   cesta", "Velikost v bajtech.", "write(\"TMP.TXT\", \"12345\")\nprint(size(\"TMP.TXT\"), \"bajtů\")\nremove(\"TMP.TXT\")\n" },
-{ "Soubory", "remove", "remove(soubor)", "soubor   cesta", "Smaže soubor bez ptaní. Adresář smaže run(\"RD jmeno\").",
+{ "Soubory", "remove", "remove(soubor)", "soubor   cesta", "Smaže soubor bez ptaní. Prázdný adresář smaže rmdir.",
   "write(\"TMP.TXT\", \"\")\nif ask(\"Smazat\", \"Opravdu?\") or true { remove(\"TMP.TXT\") }\n" },
 { "Soubory", "mkdir", "mkdir(adresar)", "adresar   cesta", "Vytvoří adresář.", "if not exists(\"DATA\") { mkdir(\"DATA\") }\n" },
 { "Soubory", "files", "files(maska)", "maska   nepovinný adresář nebo maska", "Pole názvů souborů a adresářů.",
   "for f in files('\\*.*') {\n    print(pad(f, 14), isdir('\\' + f))\n}\n" },
 { "Soubory", "cwd", "cwd()", "", "Aktuální adresář.", "print(cwd())\n" },
+{ "Soubory", "lines", "lines(soubor)", "soubor   cesta",
+  "Vrátí řádky souboru jako pole.",
+  "write(\"TMP.TXT\", \"jedna\\ndva\\n\")\nfor r in lines(\"TMP.TXT\") { print(\"-\", r) }\nremove(\"TMP.TXT\")\n" },
+{ "Soubory", "copy", "copy(odkud, kam)", "odkud, kam   cesty k souborům",
+  "Zkopíruje soubor. Existující cíl přepíše.",
+  "write(\"A.TMP\", \"x\")\ncopy(\"A.TMP\", \"B.TMP\")\nprint(files(\"*.TMP\"))\nremove(\"A.TMP\")\nremove(\"B.TMP\")\n" },
+{ "Soubory", "rename", "rename(stary, novy)", "stary, novy   cesty",
+  "Přejmenuje nebo přesune soubor či adresář.",
+  "write(\"A.TMP\", \"x\")\nrename(\"A.TMP\", \"C.TMP\")\nprint(exists(\"A.TMP\"), exists(\"C.TMP\"))\nremove(\"C.TMP\")\n" },
+{ "Soubory", "rmdir", "rmdir(adresar)", "adresar   prázdný adresář",
+  "Smaže prázdný adresář.",
+  "mkdir(\"TMPDIR\")\nrmdir(\"TMPDIR\")\nprint(exists(\"TMPDIR\"))\n" },
 
 { "Systém", "run", "run(prikaz)", "prikaz   text jako v terminálu", "Provede příkaz terminálu nebo jiný skript. Seznam příkazů je dole v této nabídce.",
   "run(\"VER\")\nrun('DIR \\ /W')\n" },
@@ -138,7 +269,29 @@ static const Doc docs[] = {
 { "Systém", "user", "user()", "", "Jméno přihlášeného uživatele.", "print(\"Ahoj\", user())\n" },
 { "Systém", "exit", "exit()", "", "Ihned ukončí skript.", "print(\"konec\")\nexit()\nprint(\"sem se nedojde\")\n" },
 
-{ "Hotové příklady", "menu", "nabídka ovládaná šipkami", "", "Vypíše položky, šipkami se vybírá a Enter potvrdí.",
+{ "Síť", "http_get", "http_get(url)", "url   http:// nebo https://",
+  "Stáhne stránku a vrátí ji jako text (nejvýš 1 MB, čeština se převede z UTF-8). Když se to nepovede, nastane chyba, proto patří do try.",
+  "try {\n    s = http_get(\"https://example.com/\")\n    print(\"délka\", len(s))\n    print(sub(s, find(s, \"<title>\") + 7, 14))\n} catch chyba {\n    print(\"nejde to:\", chyba)\n}\n" },
+{ "Síť", "http_post", "http_post(url, data, typ)", "data   text; mapa nebo pole se pošle jako JSON\ntyp    nepovinný Content-Type",
+  "Odešle data metodou POST a vrátí odpověď jako text.",
+  "try {\n    s = http_post(\"https://httpbin.org/post\", {jmeno: \"Eva\"})\n    print(json_parse(s).json.jmeno)\n} catch chyba { print(chyba) }\n" },
+{ "Síť", "download", "download(url, soubor)", "url      http:// nebo https://\nsoubor   kam uložit; existující přepíše",
+  "Stáhne soubor libovolné velikosti na disk a vrátí počet bajtů.",
+  "try {\n    print(download(\"https://example.com/\", \"TMP.HTM\"), \"bajtů\")\n    remove(\"TMP.HTM\")\n} catch chyba { print(chyba) }\n" },
+{ "Síť", "ping", "ping(server)", "server   jméno nebo adresa",
+  "Doba odezvy v ms, nebo -1, když server neodpověděl. Neexistující jméno je chyba.",
+  "try {\n    ms = ping(\"example.com\")\n    print(ms < 0 ? \"neodpovídá\" : \"odezva \" + ms + \" ms\")\n} catch chyba { print(chyba) }\n" },
+{ "Síť", "resolve", "resolve(server)", "server   jméno",
+  "Zjistí v DNS adresu IP.",
+  "try { print(resolve(\"example.com\")) } catch chyba { print(chyba) }\n" },
+{ "Síť", "ip", "ip()", "",
+  "Adresa IP tohoto počítače.",
+  "try { print(\"moje adresa\", ip()) } catch chyba { print(chyba) }\n" },
+{ "Síť", "urlenc", "urlenc(text)", "text   co má být v adrese",
+  "Zakóduje mezery, diakritiku a další znaky pro použití v URL.",
+  "print(\"https://cs.wikipedia.org/wiki/\" + urlenc(\"Žluťoučký kůň\"))\n" },
+
+{ "Hotové příklady", "nabidka", "vlastní nabídka ovládaná šipkami", "", "Totéž co funkce menu, ale napsané ručně, takže si vzhled můžete upravit.",
   "volby = [\"Nová hra\", \"Nastavení\", \"Konec\"]\nv = 0\ncls()\nbox(2, 1, 24, len(volby) + 2, \"MENU\")\nwhile true {\n    for i = 0 to len(volby) - 1 {\n        if i == v { color(0x2F) } else { color() }\n        put(4, 2 + i, pad(volby[i], 20))\n    }\n    k = key()\n    if k == \"UP\" and v > 0 { v -= 1 }\n    if k == \"DOWN\" and v < len(volby) - 1 { v += 1 }\n    if k == \"ENTER\" { break }\n}\ncolor()\nat(0, 8)\nprint(\"Vybráno:\", volby[v])\n" },
 { "Hotové příklady", "prubeh", "ukazatel průběhu", "", "Pruh, který se postupně plní.",
   "for i = 0 to 20 {\n    at(0, 10)\n    out(\"[\" + repeat(\"#\", i) + repeat(\".\", 20 - i) + \"] \" + i * 5 + \" %\")\n    sleep(30)\n}\nprint()\n" },
@@ -146,12 +299,22 @@ static const Doc docs[] = {
   "celkem = 0\nn = 0\nfor f in files() {\n    if isdir(f) { continue }\n    print(pad(f, 14) + pad(size(f), -9))\n    celkem += size(f)\n    n += 1\n}\nprint(n, \"souborů,\", celkem, \"bajtů\")\n" },
 { "Hotové příklady", "animace", "rolující text", "", "Dlouhý text posouvá na jednom řádku, dokud nestisknete klávesu.",
   "t = \"Tohle je dlouhý text, který se posouvá zprava doleva.     \"\ncls()\nwhile keyhit() == \"\" {\n    put(5, 3, sub(t, 0, 30))\n    t = sub(t, 1) + t[0]\n    sleep(80)\n}\n" },
+{ "Hotové příklady", "kalkulacka", "kalkulačka", "",
+  "Čte dvě čísla a operaci, chybný vstup zkusí znovu.",
+  "func cislo(vyzva) {\n    while true {\n        let n = int(input(vyzva))\n        if n != null { return n }\n        print(\"To není číslo.\")\n    }\n}\na = 6\nb = 7\nif len(args()) == 0 and ask(\"Kalkulačka\", \"Použít ukázková čísla 6 a 7?\") == 0 {\n    a = cislo(\"a = \")\n    b = cislo(\"b = \")\n}\nprint(a + b, a - b, a * b, b ? a / b : \"nelze\")\n" },
+{ "Hotové příklady", "slova", "četnost slov v textu", "",
+  "Ukazuje mapu jako počítadlo a řazení vlastní funkcí.",
+  "func vic(a, b) { return pocty[a] > pocty[b] }\npocty = {}\nfor w in split(\"pes kočka pes kůň pes kůň\", \" \") { pocty[w] += 1 }\nfor w in sort(keys(pocty), \"vic\") { print(format(\"{10}{-3}\", w, pocty[w])) }\n" },
+{ "Hotové příklady", "nastaveni", "nastavení uložené v souboru", "",
+  "Načte mapu z JSON souboru, a když ještě není, použije výchozí hodnoty.",
+  "try { n = json_parse(read(\"NASTAV.JSN\")) }\ncatch { n = {barva: 0x0A, spusteni: 0} }\nn.spusteni += 1\nwrite(\"NASTAV.JSN\", json_text(n))\ncolor(n.barva)\nprint(\"Spuštěno\", n.spusteni, \"krát\")\ncolor()\n" },
 /* KONEC */
 };
 #define NDOC ((int)(sizeof docs / sizeof *docs))
 
 static int  sel, top, scroll;                       /* vybrana polozka, posun seznamu, posun popisu */
 static bool overflow;
+static int  page_rows = 8;                          /* radku seznamu */
 
 static int count(void)
 {
@@ -173,6 +336,24 @@ static Doc get(int i)
     return d;
 }
 
+void script_list(void)
+{
+    const char *g = "";
+    for (int i = 0; i < NDOC; i++) {
+        if (!strchr(docs[i].syntax, '(') || !strcmp(docs[i].group, "Základy jazyka") || !strcmp(docs[i].group, "Hotové příklady")) continue;
+        if (strcmp(g, docs[i].group)) {
+            if (*g) term_putc('\n');
+            g = docs[i].group;
+            term_color((term_base & 0xF0) | 0x0E);
+            kprintf("%-14s", g);
+            term_color(term_base);
+        }
+        if (term_x + (int)strlen(docs[i].name) + 1 >= SCR_W) kprintf("\n%-14s", "");
+        kprintf("%s ", docs[i].name);
+    }
+    term_putc('\n');
+}
+
 static bool wordch(u8 c) { return isdig(c) || c == '_' || toup(c) != tolow(c); }
 
 void doc_find(const char *word, int len)
@@ -190,7 +371,7 @@ const char *doc_example(bool script) { return script || sel < NDOC ? get(sel).ex
 
 bool doc_key(int k)
 {
-    int n = count(), page = (SCR_H - 3) / 3 - 1, old = sel;
+    int n = count(), page = page_rows - 1, old = sel;
     switch (k) {
     case KEY_UP:   if (sel) sel--; break;
     case KEY_DOWN: if (sel + 1 < n) sel++; break;
@@ -271,9 +452,9 @@ static void add_params(const char *s, int w)
     }
 }
 
-void doc_draw(int x, int w, bool focus, bool script)
+void doc_draw(int x, int w, int rows, bool focus, bool script)
 {
-    int rows = SCR_H - 3, lh = rows / 3, n = count(), line = 0, sel_line = 0, total = 0;
+    int lh = rows / 3, n = count(), line = 0, sel_line = 0, total = 0;
     u8 fr = focus ? 0x0F : 0x08;
     const char *g = "";
     for (int i = 0; i < n; i++) {                   /* seznam ma navic radky s nazvy skupin */
@@ -282,6 +463,7 @@ void doc_draw(int x, int w, bool focus, bool script)
         if (i == sel) sel_line = total;
         total++;
     }
+    page_rows = lh;
     if (sel_line - 1 < top) top = sel_line - 1;     /* at je videt i nadpis skupiny */
     if (sel_line >= top + lh) top = sel_line - lh + 1;
 

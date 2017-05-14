@@ -151,13 +151,18 @@ void kbd_init(void)
 bool kbd_hit(void) { return qhead != qtail; }
 void kbd_flush(void) { qtail = qhead; }
 
+void (*key_wait_hook)(bool waiting);
+
 int getkey(void)
 {
+    bool hook = key_wait_hook && !kbd_hit();
+    if (hook) key_wait_hook(true);
     while (!kbd_hit()) {
         if (want_reboot) reboot();                  /* az tady, ne uprostred zapisu na disk */
         ui_idle();
         cpu_idle();
     }
+    if (hook && key_wait_hook) key_wait_hook(false);
     int k = queue[qtail];
     qtail = (qtail + 1) % QSIZE;
     return k;

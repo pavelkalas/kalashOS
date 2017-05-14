@@ -44,17 +44,17 @@ void le_draw(LineEd *l, int x, int y, int w, u8 attr)
 
 /* ---- rolovani dlouhych textu ---- */
 #define SC_GAP 7                                    /* mezera s kosoctvercem mezi koncem a zacatkem */
-static struct { int x, y, w, len, pos; u8 attr; u32 next; char s[320]; } sc[SC_MAX];
+static struct { int x, y, w, len, pos, home; u8 attr; u32 next; char s[320]; } sc[SC_MAX];
 
-/* delka jednoho kolecka: dlouhy text ma mezeru, kratky obiha pres celou sirku */
-static int period(int i) { return sc[i].len >= sc[i].w ? sc[i].len + SC_GAP : sc[i].w; }
+/* delka jednoho kolecka: dlouhy text ma mezeru, kratky vyjede vlevo a pak zprava zase vjede */
+static int period(int i) { return sc[i].len + (sc[i].len >= sc[i].w ? SC_GAP : sc[i].w); }
 
 static void scroll_draw(int i)
 {
     int p = period(i);
     for (int k = 0; k < sc[i].w; k++) {
         int j = (sc[i].pos + k) % p;
-        u8 c = j < sc[i].len ? sc[i].s[j] : p > sc[i].w && j == sc[i].len + SC_GAP / 2 ? 0x04 : ' ';
+        u8 c = j < sc[i].len ? sc[i].s[j] : sc[i].len >= sc[i].w && j == sc[i].len + SC_GAP / 2 ? 0x04 : ' ';
         v_put(sc[i].x + k, sc[i].y, c, sc[i].attr, BL_NONE);
     }
 }
@@ -64,10 +64,12 @@ void ui_slide(int i, int x, int y, int w, const char *text, u8 attr)
     bool same = sc[i].w == w && sc[i].x == x && sc[i].y == y && !strncmp(sc[i].s, text, sizeof sc[i].s - 1);
     sc[i].attr = attr;
     if (!same) {
-        sc[i].x = x; sc[i].y = y; sc[i].w = w; sc[i].pos = 0;
+        sc[i].x = x; sc[i].y = y; sc[i].w = w;
         sc[i].next = ticks + 150;                   /* nejdriv nechat precist zacatek */
         strlcpy(sc[i].s, text, sizeof sc[i].s);
         sc[i].len = strlen(sc[i].s);
+        sc[i].home = sc[i].len < w ? period(i) - (w - sc[i].len) / 2 : 0;       /* zacina uprostred */
+        sc[i].pos = sc[i].home;
     }
     scroll_draw(i);
 }
@@ -87,7 +89,7 @@ static void scroll_tick(void)
     for (int i = 0; i < SC_MAX; i++) {
         if (!sc[i].w || (int)(ticks - sc[i].next) < 0) continue;
         sc[i].pos = (sc[i].pos + 1) % period(i);
-        sc[i].next = ticks + (sc[i].pos ? 10 : 150);
+        sc[i].next = ticks + (sc[i].pos == sc[i].home ? 150 : 10);
         scroll_draw(i);
     }
 }
@@ -116,9 +118,9 @@ static void header_draw(void)
     v_put(1, 0, 0x04, 0x1C, BL_HIDE);               /* blikajici kosoctverec */
     v_text(3, 0, OS_NAME, 0x1E, BL_NONE);
     v_put(12, 0, '│', 0x19, BL_NONE);
-    int max = SCR_W - 41 - (h_flag[0] ? (int)strlen(h_flag) + 1 : 0), len = strlen(h_title);
-    ui_scroll(SC_TITLE, 14, 0, max, h_title, H_ATTR);
-    if (h_flag[0]) v_text(14 + (len < max ? len : max) + 1, 0, h_flag, 0x4F, BL_SWAP);
+    if (h_flag[0]) v_text(14, 0, h_flag, 0x4F, BL_SWAP);
+    int w = SCR_W > 108 ? 50 : SCR_W - 58;          /* aby nezasahl do znacky a hodin */
+    ui_slide(SC_TITLE, (SCR_W - w) / 2, 0, w, h_title, H_ATTR);     /* nadpis klouze uprostred */
     header_clock();
 }
 
@@ -160,6 +162,7 @@ void ui_footer(const char *keys, const char *status, u8 attr)
 
 void ui_idle(void)
 {
+    net_poll();
     static u32 last;
     static bool cz, caps;
     v_blink_tick();

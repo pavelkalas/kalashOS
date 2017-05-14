@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 2.0
+KalashOS Enterprise Edition 2.1
 ===============================
 
 Rychlý start:
@@ -20,11 +20,19 @@ Správa:
   USER ADD JMENO       účet s heslem, pak se přihlašuje při startu
   LOCK                 zamknout stanici
 
+Síť:
+
+  NET                  adresa, brána a DNS (přidělí se samy)
+  PING SEZNAM.CZ       odezva serveru
+  GET HTTPS://EXAMPLE.COM/ STRANKA.HTM     stažení souboru (http i https)
+
 Skripty KalashScript (.KS):
 
   RUN                  přehled jazyka
   RUN SKRIPTY\HAD      spustit ukázku (had, hra)
-  EDIT MUJ.KS          napsat vlastní, F9 ho spustí
+  RUN SKRIPTY\SIT      síťové nástroje; další: PISKVOR, UKOLY, HODINY
+  EDIT MUJ.KS          napsat vlastní, F9 ho spustí v terminálu dole,
+                       F7 terminál otevře nebo zavře, F6 ukáže návod
 
 Klávesnice se přepíná mezi CZ a US klávesou F12.
 Na CZ klávesnici: \ je AltGr+Q, * je AltGr+- , > je AltGr+. , | je AltGr+W

@@ -29,7 +29,7 @@ static bool step(int row, const char *name, bool ok, const char *info)
     while (x < OX + 40) v_put(x++, y, '.', 0x18, BL_NONE);
     v_text(OX + 41, y, ok ? "[ OK ]" : "[CHYBA]", ok ? 0x1A : 0x4F, ok ? BL_NONE : BL_SWAP);
     v_text(OX + 49, y, info, 0x17, BL_NONE);
-    for (int i = 0; i < 10; i++) v_put(OX + 20 + row * 10 + i, OY + 19, '█', 0x1B, BL_NONE);
+    for (int i = 0; i < 8; i++) v_put(OX + 20 + row * 8 + i, OY + 19, '█', 0x1B, BL_NONE);
     ui_sleep(20);
     return ok;
 }
@@ -59,6 +59,10 @@ void kmain(void)
     int r = disk ? fs_init() : E_IO;
     snprintf(b, sizeof b, "FAT16, %s KB", fmt_num(fs_total() / 1024, n));
     step(3, "Souborový systém", !r, r ? "nelze připojit" : b);
+
+    bool nic = net_init();
+    snprintf(b, sizeof b, "e1000 %02X:%02X:%02X:%02X:%02X:%02X", net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5]);
+    step(4, "Síť", nic, nic ? b : "karta nenalezena");
 
     v_text(OX + 25, OY + 21, "\x10 Stiskněte libovolnou klávesu \x11", 0x1E, BL_HIDE);
     if (ui_sleep(r ? 3000 : 400)) getkey();

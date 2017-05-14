@@ -1,9 +1,12 @@
-; KalashOS - bootsektor. Nacte kernel z rezervovanych sektoru FAT16 oddilu
-; (LBA 1..KSECT) na adresu 0x10000, prepne do 32bit protected mode a skoci do nej.
+; KalashOS - bootsektor. Nacte kernel, ktery lezi hned za svazkem FAT16
+; (od sektoru KLBA), na adresu 0x10000, prepne do 32bit protected mode a skoci do nej.
 bits 16
 org 0x7C00
 
-%define KSECT 255               ; musi odpovidat rezervovanym sektorum v Makefile (256 - 1)
+%ifndef KSECT                   ; pocet sektoru kernelu, dodava Makefile
+%define KSECT 896
+%endif
+%define KLBA  65536             ; stejna hodnota je v tools/mkimg.sh
 %define KSEG  0x1000
 
         jmp short start
@@ -106,7 +109,7 @@ dap:    db 16, 0
 .count: dw 0
 .off:   dw 0
 .seg:   dw KSEG
-.lba:   dd 1, 0
+.lba:   dd KLBA, 0
 
 align 8
 gdt:    dq 0

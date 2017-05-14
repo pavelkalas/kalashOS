@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Integracni test: nabootuje KalashOS v QEMU, pise na klavesnici, cte obrazovku
 a nakonec overi disk nezavislymi nastroji (fsck.fat, mtools).
-Bezi v 11 nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
-Pouziti: test.py boot.bin kernel.bin [adresar_pro_screenshoty]"""
-import ast, hashlib, json, os, re, socket, subprocess, sys, tempfile, time
+Bezi v nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
+Pouziti: test.py boot.bin kernel.bin [adresar_pro_screenshoty [cast,cast,...]]"""
+import ast, hashlib, http.server, json, os, re, socket, ssl, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,14 +14,14 @@ NAMES = {' ': 'spc', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'brac
 
 
 class VM:
-    def __init__(self, img, tmp, vga='std'):
+    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00'):
         self.tmp = tmp
-        self.w, self.h = (150, 56) if vga == 'std' else (80, 25)
+        self.w, self.h = (128, 48) if vga == 'std' else (80, 25)
         sock = os.path.join(tmp, 'qmp')
         if os.path.exists(sock):
             os.unlink(sock)
         self.p = subprocess.Popen(['qemu-system-i386', '-m', '64', '-drive', f'file={img},format=raw,if=ide',
-                                   '-rtc', 'base=2026-05-14T18:58:00', '-display', 'none', '-vga', vga, '-no-reboot',
+                                   '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', 'user,id=n0', '-device', 'e1000,netdev=n0', '-display', 'none', '-vga', vga, '-no-reboot',
                                    '-qmp', f'unix:{sock},server,nowait'])
         for _ in range(100):
             try:
@@ -119,8 +119,8 @@ def mt(*a):
     return subprocess.run(a, check=True, capture_output=True, env={**os.environ, 'MTOOLSRC': '/dev/null'}).stdout
 
 
-def boot(img, tmp, shot=False, vga='std'):
-    vm = VM(img, tmp, vga)
+def boot(img, tmp, shot=False, vga='std', rtc='2026-05-14T18:58:00'):
+    vm = VM(img, tmp, vga, rtc)
     vm.wait('Stiskněte', 30)
     if shot:
         vm.shot('1-start')
@@ -137,16 +137,18 @@ def row(vm, y):
 def run_part(part):
     """Vrati None, nebo text chyby."""
     name = part.__name__
+    t0 = time.time()
     with tempfile.TemporaryDirectory() as tmp:
         img = os.path.join(tmp, 'disk.img')
         subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, KERNEL, img], check=True, stdout=subprocess.DEVNULL)
         vm = None
         try:
-            if part is skripty:
+            if part in (skripty, jazyk2):
                 pridej_skripty(img, tmp)
-            if part in (priklady, navod, navod_text):
+            if part in (priklady, priklady2, navod, navod_text, terminal, terminal_text):
                 pridej_priklady(img, tmp)
-            vm = boot(img, tmp, name == 'editor', 'cirrus' if part in TEXT else 'std')
+            vm = boot(img, tmp, name == 'editor', 'cirrus' if part in TEXT else 'std',
+                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00')
             part(vm)
             vm.type('exit')
             try:
@@ -158,6 +160,7 @@ def run_part(part):
             check(r.returncode == 0, name + ': fsck.fat bez chyb', r.stdout + r.stderr)
             if part in AFTER:                       # druhy start se stejnym diskem
                 vm = AFTER[part](img, tmp)
+            print(f'  --   {name} {time.time() - t0:.0f} s', flush=True)
         except Exception as e:
             if vm and vm.p.poll() is None:
                 print(vm.screen())
@@ -349,11 +352,11 @@ def commander(vm):
 
     # Kalash Commander
     vm.key('f2')
-    vm.wait('Kalash Commander, volno')
+    vm.wait('  volno ')
     vm.shot('8-commander')
     vm.type('r')
     time.sleep(.2)
-    seen = {row(vm, vm.h - 2) for _ in range(30) if not time.sleep(.1)}
+    seen = {row(vm, vm.h - 2).split('  ')[0] for _ in range(30) if not time.sleep(.1)}
     check(seen == {' README.TXT'}, 'KC: dole stoji jen relativni cesta', seen)
     vm.key('f7')
     vm.wait('Nový adresář')
@@ -365,7 +368,7 @@ def commander(vm):
     for _ in range(20):
         vm.key('backspace')
     vm.type('\\kcdir\n')
-    vm.wait('Kalash Commander, volno')
+    vm.wait('  volno ')
     vm.type('k')                                    # skok na KCDIR
     vm.key('ret')
     vm.wait('C:\\KCDIR')
@@ -497,7 +500,61 @@ print("I", n, len(t), rnd(10) < 10)
     'SMYCKA': 'print("bezi")\nwhile true { }\n',
     'VNOR': 'print("venku")\nrun("run nula")\nprint("zpet")\n',
     'KONEC': 'print("pred")\nexit()\nprint("po")\n',
+    'CHYTAC': 'n = 0\nwhile true { try { n += 1\nprint("pokus", n)\nsleep(100)\nerror("x") } catch e { if e != "x" { print("zachyceno") } } }\n',
+    'SEZNAM': 'print("vybrano", menu("Vyber", ["nula", "jedna", "dva"]))\n',
+    'NOVINKY': r"""
+m = {a: 1, "dva slova": [1, 2], 3: {x: null}}
+m.a += 4
+m.novy += 1
+m["dva slova"][0] = 9
+print("A", m, m.nic, len(m), m["3"], type(m))
+for k in m { if k == "a" { del(m, k) } }
+print("B", keys(m), has(m, "a"), has([1, 2], 2), has("abc", "bc"), del(m, "nic"))
+func vnitrni(x) { try { if x { return "z try" }
+    print(1 / x) } catch e { return e } }
+print("C", vnitrni(1), vnitrni(0))
+func hluboko(n) { if n == 0 { error("dno") }
+    hluboko(n - 1) }
+x = 5
+try { hluboko(50) } catch e { x = e }
+try { try { error("1") } catch e { error(e + "2") } } catch e { x += e }
+i = 0
+for k = 1 to 5 { try { if k == 2 { continue }
+    if k == 4 { break }
+    i += k } catch { } }
+print("D", x, i, true ? "ano" : "ne", 0 ? 1 : 0 ? 2 : 3)
+try { nekonecna() } catch e { print("E", e) }
+func nekonecna() { return nekonecna() }
+func mensi(a, b) { return a.v < b.v }
+print("F", sort([{v: 3}, {v: 1}, {v: 2}], "mensi"), call("max", 1, 7), map([1, 4], "sqrt"), reduce([1, 2, 3], "max", 0))
+print("G", range(1, 3), range(3, 1, -1), slice([1, 2, 3], -2), slice([1, 2, 3], 1, 1), sum([1, 2]), reverse("abc"), reverse([1, 2]), sum(shuffle(range(1, 9))))
+p = [1, 3]
+insert(p, 1, 2)
+insert(p, 3, 4)
+q = clone(p)
+q[0] = 0
+print("H", p, q, pow(3, 5), sqrt(2147483647), hex(255), bin(5), band(6, 3), bor(6, 3), bxor(6, 3), shl(1, 31), shr(0 - 1, 28))
+print("I", starts("abc", "ab"), ends("abc", "bc"), count("aXbX", "X"), format("{}-{4}{-4}|", 1, "a", "b"), center("x", 3) + "|", int("0xff"))
+j = json_parse('{"a": [1, -2, 1.5, 99999999999], "b": {"c": "\u010dau\n\"x\""}, "d": [true, false, null], "e": {}, "f": []}')
+print("J", j.a, asc(j.b.c), json_text(j.d), json_text({x: "a\"b\\c\n"}), json_text(json_parse(json_text(j))) == json_text(j))
+for s in ["[1,]", "{a:1}", '"x', "[1 2]", "", "[1]x"] { try { json_parse(s)
+    print("SPATNE", s) } catch e { out("+") } }
+print()
+write("t.txt", "a\nb\n")
+copy("t.txt", "u.txt")
+rename("u.txt", "w.txt")
+mkdir("dd")
+rmdir("dd")
+print("K", lines("w.txt"), exists("u.txt"), exists("dd"), now().rok, now().tyden, urlenc("a č&"))
+print("KONEC")
+""",
 }
+NOVINKY_VYSTUP = (
+    'A {a: 5, dva slova: [9, 2], 3: {x: null}, novy: 1} null 4 {x: null} mapa', 'B [dva slova, 3, novy] 0 1 1 0',
+    'C z try Dělení nulou', 'D dno12 4 ano 3', 'E Příliš hluboká rekurze',
+    'F [{v: 1}, {v: 2}, {v: 3}] 7 [1, 2] 3', 'G [1, 2, 3] [3, 2, 1] [2, 3] [2] 3 cba [2, 1] 45',
+    'H [1, 2, 3, 4] [0, 2, 3, 4] 243 46340 FF 101 2 7 5 -2147483648 15', 'I 1 1 2 1-a      b|  x | 255',
+    'J [1, -2, 1.5, 99999999999] 159 [1,0,null] {"x":"a\\"b\\\\c\\n"} 1', '++++++', 'K [a, b] 0 0 2026 4 a%20%C4%8D%26')
 
 
 def pridej_skripty(img, tmp):
@@ -533,13 +590,13 @@ def skripty(vm):
     vm.type('edit chyba.ks\n')
     vm.wait('VKLÁDÁNÍ')
     vm.shot('15-editor-skript')
-    vm.key('f9')
+    vm.key('shift-f9')
     vm.wait('Hotovo, stiskněte')
     vm.key('spc')
     vm.wait('Řádek 3/')
     vm.key('esc')
     vm.wait('PŘIPRAVEN')
-    check(True, 'editor: F9 a skok na radek s chybou')
+    check(True, 'editor: Shift+F9 pres celou obrazovku a skok na radek s chybou')
     # ukazky
     vm.type('cls\ncd skripty\nhad\n')
     vm.wait('Body: 0')
@@ -554,7 +611,7 @@ def skripty(vm):
     vm.type('Pavel\n')
     check('Ahoj, Pavel!' in vm.wait('10 x 7 =  70'), 'AHOJ')
     vm.cmd('cd ..')
-    check('Zkopírováno: 4  beze změny: 0' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA', vm.screen())
+    check('Zkopírováno: 8  beze změny: 0' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA', vm.screen())
     vm.cmd('cd skripty')
     for path, rel in (('had.ks', 'HAD.KS'), ('..\\readme.txt', '..\\README.TXT'), ('..\\zal\\had.ks', '..\\ZAL\\HAD.KS')):
         vm.type(f'edit {path}\n')
@@ -563,7 +620,271 @@ def skripty(vm):
         vm.key('esc')
         vm.wait('PŘIPRAVEN')
     vm.cmd('cd ..')
-    check('Zkopírováno: 0  beze změny: 4' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA podruhe')
+    check('Zkopírováno: 0  beze změny: 8' in vm.cmd('run skripty\\zaloha \\skripty \\zal', 'beze změny'), 'ZALOHA podruhe')
+
+
+def jazyk2(vm):
+    vm.key('f12')
+    vm.type('cls\nnovinky\n')
+    for line in NOVINKY_VYSTUP:
+        check('\n' + line + '\n' in vm.wait('\nKONEC', 20), 'jazyk: ' + line[:40], vm.screen())
+    vm.shot('20-novinky')
+    vm.cmd('chytac', 'pokus 3')
+    vm.key('ctrl-c')
+    check('zachyceno' not in vm.wait('Přerušeno'), 'Ctrl+C nejde zachytit pres try')
+    vm.wait('PŘIPRAVEN')
+    vm.cmd('seznam', 'dva')
+    vm.shot('21-menu')
+    vm.keys('down', 'down', 'ret')
+    vm.wait('vybrano 2')
+    check(True, 'menu()')
+
+
+def ukazky(vm):
+    vm.key('f12')
+    vm.cmd('cd skripty')
+    vm.type('cls\nukoly\n')
+    vm.wait('+ přidat')
+    vm.key('ret')
+    vm.wait('Nový úkol:')
+    vm.type('koupit chleba\n')
+    vm.wait('[ ] koupit chleba')
+    vm.keys('down', 'ret')
+    vm.wait('Označit')
+    vm.key('ret')
+    vm.wait('[x] koupit chleba')
+    vm.key('esc')
+    vm.wait('Úkolů: 1')
+    check('"hotovo":1' in vm.cmd('type ukoly.jsn'), 'UKOLY ulozene v JSON', vm.screen())
+    vm.type('hodiny\n')
+    vm.wait('čtvrtek 14. 5. 2026')
+    vm.shot('22-hodiny')
+    vm.key('spc')
+    vm.wait('PŘIPRAVEN')
+    vm.type('piskvor\n')
+    vm.wait('PIŠKVORKY')
+    vm.key('ret')                                   # stred, dalsi tahy po rade na prvni volne misto
+    for k in ('up', 'left', 'down', 'down', 'right', 'right', 'up', 'up', 'left', 'left', 'down', 'down', 'right'):
+        if 'Konec hry' in vm.screen():
+            break
+        vm.keys(k, 'ret')
+        time.sleep(.3)
+        if k == 'up':
+            vm.shot('23-piskvorky')
+    vm.wait('Hrát znovu?')
+    vm.type('n')
+    s = vm.wait('Skóre: {ty: ')
+    check('pocitac: ' in s, 'PISKVOR', s)
+    vm.type('cls\nsit\n')
+    vm.wait('Ping a DNS')
+    vm.shot('24-sit')
+    vm.key('ret')
+    vm.wait('Server [')
+    vm.type('10.0.2.2\n')
+    vm.wait('Klávesa = zpět', 20)
+    check('má adresu 10.0.2.2' in vm.screen(), 'SIT', vm.screen())
+    vm.key('spc')
+    vm.wait('Moje adresa IP')
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+
+
+def web(tmp):
+    """Mistni HTTP a HTTPS server (self-signed); z VM je na 10.0.2.2."""
+    velky = hashlib.sha256(b'x').digest() * 100000   # 3,2 MB
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *a):
+            pass
+
+        def out(self, code, body, *headers, length=None):
+            self.send_response(code)
+            for h in headers:
+                self.send_header(*h)
+            self.send_header('Content-Length', str(len(body) if length is None else length))
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+
+        def do_GET(self):
+            p = self.path
+            if p == '/velky.bin':
+                self.out(200, velky)
+            elif p == '/kusy':
+                self.send_response(200)
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                for k in (b'prvni ', b'druhy ' * 1000, b'treti'):
+                    self.wfile.write(b'%x\r\n' % len(k) + k + b'\r\n')
+                self.wfile.write(b'0\r\n\r\n')
+            elif p == '/presun':
+                self.out(302, b'', ('Location', 'cesky.txt'))
+            elif p == '/dokola':
+                self.out(302, b'', ('Location', '/dokola'))
+            elif p == '/useknuty':
+                self.out(200, b'x' * 100, length=5000)
+            elif p == '/cesky.txt':
+                self.out(200, 'Žluťoučký kůň – „ahoj“'.encode())
+            elif p == '/data.json':
+                self.out(200, json.dumps({'jmena': ['Žofie', 'Jan'], 'n': -5, 'x': None, 'ok': True}).encode())
+            elif p == '/':
+                self.out(200, b'<html><title>Example Domain</title></html>')
+            else:
+                self.out(404, b'neni')
+
+        def do_POST(self):
+            b = self.rfile.read(int(self.headers['Content-Length']))
+            js = json.loads(b) if 'json' in self.headers['Content-Type'] else None
+            self.out(200, json.dumps({'json': js, 'data': b.decode(), 'typ': self.headers['Content-Type']}).encode())
+
+    class S(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, *a):                 # odmitnuty certifikat, useknute spojeni
+            pass
+
+    a, b = S(('127.0.0.1', 0), H), S(('127.0.0.1', 0), H)
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', tmp + '/klic', '-out', tmp + '/cert',
+                    '-days', '9', '-subj', '/CN=10.0.2.2'], check=True, capture_output=True)
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.load_cert_chain(tmp + '/cert', tmp + '/klic')
+    b.socket = c.wrap_socket(b.socket, server_side=True, do_handshake_on_connect=False)
+    for s in (a, b):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    return f'http://10.0.2.2:{a.server_port}', f'https://10.0.2.2:{b.server_port}', velky
+
+
+def sit(vm):
+    h, hs, velky = web(vm.tmp)
+    vm.key('f12')
+    s = vm.cmd('net')
+    check('10.0.2.15' in s and '52:54:00:12:34:56' in s, 'NET: adresa z DHCP', s)
+    vm.shot('25-net')
+    s = vm.cmd('ping 10.0.2.2 2')
+    check(s.count('Odpověď') >= 2 or s.count('ms') >= 2, 'PING', s)
+    vm.shot('26-ping')
+    t = time.time()
+    s = vm.cmd(f'get {h}/velky.bin v.bin', None) and vm.wait('Uloženo do', 60)
+    check('3 200 000' in s, f'GET 3,2 MB ({time.time() - t:.1f} s)', s)
+    vm.cmd(f'get {h}/kusy kusy.txt', '6 011')
+    s = vm.cmd(f'get {h}/presun p.txt', 'Uloženo')
+    check('p.txt' in s, 'GET: presmerovani')
+    check('neexistuje' in vm.cmd(f'get {h}/nic x.txt', 'Chyba'), 'GET: 404')
+    check('mnoho' in vm.cmd(f'get {h}/dokola x.txt', 'Chyba'), 'GET: smycka presmerovani')
+    check('jen 100 z 5000' in vm.cmd(f'get {h}/useknuty x.txt', 'Chyba'), 'GET: useknuty soubor se nevydava za cely')
+    check('odmítl' in vm.cmd('get http://10.0.2.2:1/ x.txt', 'Chyba'), 'GET: zavreny port')
+    s = vm.cmd('dir')
+    check('X        TXT' not in s and 'STAHUJI' not in s, 'po chybe nezustane zadny soubor', s)
+    vm.type('cls\n' + f'get {h}/ p.txt\n')
+    vm.wait('Přepsat')
+    vm.type('n')
+    vm.wait('PŘIPRAVEN')
+    check('důvěryhodná' in vm.cmd(f'get {hs}/velky.bin t.bin', 'Chyba'), 'HTTPS: cizi certifikat odmitnut')
+    vm.cmd(f'get {hs}/velky.bin t.bin /k', None)
+    s = vm.wait('Uloženo do', 60)
+    check('neověřuje' in s and '3 200 000' in s, 'HTTPS s /K', s)
+    vm.shot('27-get')
+    # skript
+    vm.type('copy con s.ks\n')
+    vm.wait('Ctrl+Z')
+    vm.type(f'''u = "{h}"
+d = json_parse(http_get(u + "/data.json"))
+print("A", d.jmena, d.n, d.x, d.ok)
+r = json_parse(http_post(u + "/post", {{jmeno: d.jmena[0]}}))
+print("B", r.json.jmeno == d.jmena[0], r.typ)
+print("C", json_parse(http_post(u + "/post", "a=1")).data, http_get(u + "/presun"))
+try {{ http_get(u + "/nic") }} catch e {{ print("D", e) }}
+try {{ http_get("{hs}/") }} catch e {{ print("E", e) }}
+print("F", download(u + "/kusy", "k2.txt"), ping("10.0.2.2") >= 0, ip(), resolve("10.0.2.2"))
+''')
+    vm.key('ctrl-z')
+    vm.type('cls\ns\n')
+    s = vm.wait('\nF ', 20)
+    for line in ('A [Žofie, Jan] -5 null 1', 'B 1 application/json', 'C a=1 Žluťoučký kůň - "ahoj"',
+                 'D Server vrátil chybu 404', 'E Zabezpečení: certifikát nevydala', 'F 6011 1 10.0.2.15 10.0.2.2'):
+        check('\n' + line in s, 'skript: ' + line[:30], s)
+
+
+def stazene(img, tmp):
+    velky = hashlib.sha256(b'x').digest() * 100000
+    for f, chci in (('V.BIN', velky), ('T.BIN', velky), ('KUSY.TXT', b'prvni ' + b'druhy ' * 1000 + b'treti'),
+                    ('P.TXT', 'Žluťoučký kůň – „ahoj“'.encode())):
+        check(mt('mcopy', '-i', img, '::/' + f, '-') == chci, 'stazeny soubor je bajt po bajtu stejny: ' + f)
+
+
+def internet(vm):
+    """Skutecny internet; bez pripojeni hostitele se preskoci."""
+    try:
+        socket.create_connection(('example.com', 443), 5).close()
+    except OSError:
+        print('  --   internet preskocen, hostitel neni pripojen', flush=True)
+        return
+    vm.key('f12')
+    check('Uloženo' in vm.cmd('get https://example.com/ a.htm', 'bajtů'), 'https://example.com s overenim certifikatu')
+    check('Uloženo' in vm.cmd('get http://example.com/ b.htm', 'bajtů'), 'http://example.com')
+    s = vm.cmd('nslookup neexistuje.invalid', 'Chyba')
+    check('neexistuje' in s, 'DNS: neznamy server', s)
+
+
+def terminal(vm):
+    """F9 v editoru: terminal dole, pri input() v nem je klavesnice."""
+    pane = lambda: vm.screen().split('TERMINÁL', 1)[-1]
+    text = lambda: vm.screen().split('TERMINÁL', 1)[0]
+    vm.key('f12')
+    vm.type('edit vstup.ks\n')
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('jmeno = input("Jmeno: ")\nprint("Ahoj", jmeno, height())\nfor i = 1 to 50 { print("radek", i) }\nprint(chyba)\n')
+    vm.key('f9')
+    s = vm.wait('čeká na vstup')
+    check('Jmeno:' in pane() and 'jmeno = input(' in text(), 'F9: terminal dole, text nahore', s)
+    vm.shot('28-terminal' if vm.w > 80 else '29-terminal-text')
+    vm.type('Eva\n')
+    vm.wait('Řádek 4/')
+    s = vm.wait('F7 = psát příkazy')
+    check('radek 50' in pane() and 'Neznámá proměnná chyba' in pane() and 'radek 50' not in text(), 'vystup jen dole, skok na chybu', s)
+    check('jmeno = input(' in text(), 'editor zustal nahore', s)
+    check('Eva' not in text(), 'psani slo do terminalu, ne do textu', s)
+    vm.type('print("oprava") # ')
+    vm.wait('print("oprava") # ')
+    vm.key('f9')
+    vm.wait('čeká na vstup')
+    vm.key('ctrl-c')
+    vm.wait('Přerušeno')
+    vm.wait('F7 = psát příkazy')
+    check(True, 'Ctrl+C v terminalu vrati do editoru')
+    vm.key('f7')
+    vm.wait('Esc = do editoru')
+    vm.type('echo rucne\n')
+    check('\nrucne' in vm.wait('\nrucne'), 'F7: rucni prikazy')
+    vm.type('kc\n')
+    vm.wait('  volno ')
+    vm.key('esc')
+    vm.wait('Esc = do editoru')
+    check('rucne' in pane() and 'jmeno = input(' in text(), 'celoobrazovkovy program se vrati do terminalu', vm.screen())
+    vm.key('esc')
+    vm.wait('F7 = psát příkazy')
+    vm.type('X')
+    vm.wait('# Xprint(chyba)')
+    vm.key('f7')
+    vm.wait('Esc = do editoru')
+    vm.key('f7')
+    time.sleep(.3)
+    check('TERMINÁL' not in vm.screen(), 'F7 terminal zavre', vm.screen())
+    vm.keys('f2', 'esc')
+    vm.wait('PŘIPRAVEN')
+    vm.type('cls\n')
+    for i in range(3):
+        vm.type(f'echo a{i}\n')
+    check('\na2\n' in vm.wait('\na2'), 'terminal shellu ma zase celou obrazovku')
+    # nadpis uprostred nahore klouze vsude
+    seen = {row(vm, 0)[29:-26] for _ in range(30) if not time.sleep(.1)}
+    check(len(seen) > 3 and any('C:\\' in x for x in seen), 'shell: nadpis nahore klouze', seen)
+
+
+def terminal_text(vm):
+    terminal(vm)
 
 
 def textovy_rezim(vm):
@@ -575,7 +896,7 @@ def grafika(vm):
     f = os.path.join(vm.tmp, 's.ppm')
     vm.qmp('screendump', filename=f)
     d = open(f, 'rb').read()
-    check(d[:15].split()[1:3] == [b'1200', b'900'], 'rozliseni 1200x900', d[:15])
+    check(d[:15].split()[1:3] == [b'1024', b'768'], 'rozliseni 1024x768', d[:15])
     vm.key('f12')
     # dlouha cesta v hlavicce roluje, kratka stoji
     vm.type('cls\n')
@@ -585,12 +906,15 @@ def grafika(vm):
     time.sleep(1)
     check(vm.screen().count('ADRESAR8') >= 11, 'hluboka cesta')
     vm.key('f2')
-    vm.wait('Kalash Commander')
-    seen = {row(vm, 1)[:75] for _ in range(50) if not time.sleep(.1)}
+    vm.wait('  volno ')
+    seen = {row(vm, 1)[:60] for _ in range(50) if not time.sleep(.1)}
     check(len(seen) > 5, 'KC: dlouha cesta v panelu roluje', seen)
     vm.shot('17-dlouha-cesta')
     vm.key('esc')
     vm.wait('PŘIPRAVEN')
+
+
+WEB = 'https://example.com'                         # priklady z navodu si pri testu sahnou na mistni server
 
 
 def docs():
@@ -607,28 +931,39 @@ def pridej_priklady(img, tmp):
             o.write(text.replace('\n', '\r\n').encode('cp852'))
         mt('mcopy', '-i', img, f, f'::/{name}.KS')
     for i, d in enumerate(docs()):
-        put(f'D{i}', d[5] + f'append("OK.TXT", "{i} ")\n')
-    put('VSE', f'for i = 0 to {len(docs()) - 1} {{ run("RUN D" + i) }}\ncls()\nprint("VSECHNO HOTOVO")\n')
+        put(f'D{i}', re.sub(r'https://(example\.com|httpbin\.org)/', WEB + '/', d[5]) + f'append("OK.TXT", "{i} ")\n')
+    for k in (0, 1):
+        put(f'VSE{k}', f'for i = {k} to {len(docs()) - 1} step 2 {{ run("RUN D" + i) }}\nwhile keyhit() != "" {{ }}\n'
+            'cls()\nprint("VSECHNO HOTOVO")\nsleep(3000)\n')
     put('X', 'x = 1\nprint(sub("abc", 1))\n')
 
 
 def priklady(vm):
+    projdi_priklady(vm, 0)
+
+
+def priklady2(vm):
+    projdi_priklady(vm, 1)
+
+
+def projdi_priklady(vm, k):
     src = open(HERE + '/../kernel/script.c', encoding='utf-8').read()
     names = set(re.findall(r'\{ "(\w+)", \d+, \w+, f_', src))
     check(len(names) > 50 and names <= {d[1] for d in docs()}, 'navod popisuje vsechny funkce', names - {d[1] for d in docs()})
     vm.key('f12')
-    vm.type('vse\n')
+    vm.type(f'vse{k}\n')
     for _ in range(300):                            # Enter obslouzi okna, input() a key()
         if 'VSECHNO HOTOVO' in vm.screen():
             break
         vm.key('ret')
         time.sleep(.15)
     vm.wait('VSECHNO HOTOVO')
+    vm.wait('PŘIPRAVEN')
     time.sleep(.3)
     vm.cmd('type ok.txt')
     done = set(vm.raw()[::2].decode('cp852').split())       # radky se zalamuji i uvnitr cisel
-    bad = [d[1] for i, d in enumerate(docs()) if str(i) not in done and d[1] != 'exit']
-    check(not bad, f'vsech {len(docs())} prikladu z navodu funguje', bad)
+    bad = [d[1] for i, d in enumerate(docs()) if i % 2 == k and str(i) not in done and d[1] != 'exit']
+    check(not bad, f'priklady z navodu funguji, {k + 1}. pulka z {len(docs())}', bad)
 
 
 def navod(vm):
@@ -638,7 +973,7 @@ def navod(vm):
     left = lambda: '\n'.join(l[:half].rstrip() for l in vm.screen().split('\n'))
     vm.key('f12')
     vm.key('f2')
-    vm.wait('Kalash Commander')
+    vm.wait('  volno ')
     vm.type('x')
     vm.key('f4')
     vm.wait('VKLÁDÁNÍ')
@@ -669,15 +1004,13 @@ def navod(vm):
     vm.type('# psani')
     vm.wait('# psani')
     vm.key('f9')
-    s = vm.wait('Hotovo, stiskněte')
-    check('\nbc\ndospělý\n' in s, 'vlozeny priklad jde rovnou spustit', s)
-    vm.key('spc')
-    vm.wait('návod')
+    s = vm.wait('dospělý\n', 5)
+    check('\nbc\ndospělý\n' in s and 'návod' in s, 'vlozeny priklad jde rovnou spustit dole v terminalu', s)
     vm.keys('f6', 'f6')
     time.sleep(.3)
     check('návod' not in vm.screen(), 'F6 navod zavre', vm.screen())
     vm.key('esc')
-    vm.wait('Kalash Commander')
+    vm.wait('  volno ')
     vm.key('esc')
     vm.wait('PŘIPRAVEN')
 
@@ -686,11 +1019,16 @@ def navod_text(vm):
     navod(vm)
 
 
-PARTS = [editor, soubory, adresare, commander, sprava, skripty, textovy_rezim, grafika, priklady, navod, navod_text]
-TEXT = [textovy_rezim, navod_text]
-AFTER = {editor: persistence, sprava: prihlaseni}
+PARTS = [editor, soubory, adresare, commander, sprava, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
+         jazyk2, ukazky, sit, internet, terminal, terminal_text]
+TEXT = [textovy_rezim, navod_text, terminal_text]
+AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene}
+if len(sys.argv) > 4:                               # jen vybrane casti
+    PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()
-with ThreadPoolExecutor(max(1, min(len(PARTS), (os.cpu_count() or 2) - 2))) as ex:
+webtmp = tempfile.TemporaryDirectory()
+WEB = web(webtmp.name)[0]
+with ThreadPoolExecutor(max(1, min(len(PARTS), (os.cpu_count() or 2) * 3 // 2))) as ex:
     errors = [e for e in ex.map(run_part, PARTS) if e]
 for e in errors:
     print('SELHALO', e)

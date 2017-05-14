@@ -74,8 +74,9 @@ static void draw(int i)
 /* dole relativni cesta k vybrane polozce */
 static void draw_path(void)
 {
-    char abs[PATHMAX], rel[PATHMAX * 2];
+    char abs[PATHMAX], rel[PATHMAX * 2], b[32], num[16];
     Panel *p = &pan[act];
+    int w = SCR_W - 26;
     bool real = p->n && !is_dots(&p->f[p->sel]);
     path_join(abs, p->dir, real ? p->f[p->sel].name : "");
     int n = strlen(abs);
@@ -83,14 +84,14 @@ static void draw_path(void)
     fs_relpath(abs, rel, sizeof rel);
     v_fill(0, SCR_H - 2, SCR_W, 1, ' ', 0x0F);
     n = strlen(rel);
-    v_text(1, SCR_H - 2, n > SCR_W - 2 ? rel + n - (SCR_W - 2) : rel, 0x0F, BL_NONE);
+    v_text(1, SCR_H - 2, n > w ? rel + n - w : rel, 0x0F, BL_NONE);
+    snprintf(b, sizeof b, "volno %s B", fmt_num(fs_free(), num));
+    v_text(SCR_W - 1 - (int)strlen(b), SCR_H - 2, b, 0x07, BL_NONE);
 }
 
 static void draw_all(void)
 {
-    char b[48], num[16];
-    snprintf(b, sizeof b, "Kalash Commander, volno %s B", fmt_num(fs_free(), num));
-    ui_title(b, NULL);
+    ui_title("Kalash Commander", NULL);
     draw(0);
     draw(1);
     draw_path();

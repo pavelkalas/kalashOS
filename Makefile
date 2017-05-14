@@ -1,10 +1,16 @@
 # KalashOS - build (Linux/WSL): nasm gcc binutils dosfstools mtools qemu-system-x86
+MAKEFLAGS += -j6
 IMG      := kalashos.img
 B        := build
 CFLAGS   := -m32 -march=i486 -std=gnu11 -Os -ffreestanding -funsigned-char \
             -finput-charset=UTF-8 -fexec-charset=CP852 -fno-pic -fno-stack-protector \
             -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
             -fcf-protection=none -Wall -Wextra -Wno-format-security
+# BearSSL: bez instrukci SSE/AES-NI (kernel je nezapina) a bez sluzeb OS
+SSLDIR   := third_party/bearssl
+SSLFLAGS := -Ithird_party/shim -I$(SSLDIR)/inc -I$(SSLDIR)/src -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 \
+            -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 -DBR_USE_WIN32_RAND=0
+SSLOBJS  := $(patsubst $(SSLDIR)/src/%.c,$(B)/ssl/%.o,$(filter-out %/sysrng.c,$(shell find $(SSLDIR)/src -name '*.c')))
 OBJS     := $(B)/entry.o $(patsubst kernel/%.c,$(B)/%.o,$(wildcard kernel/*.c))
 
 .PHONY: all run test clean newdisk samples
@@ -14,8 +20,8 @@ all: $(IMG)
 $(B):
 	mkdir -p $@
 
-$(B)/boot.bin: boot/boot.asm | $(B)
-	nasm -f bin $< -o $@
+$(B)/boot.bin: boot/boot.asm $(B)/kernel.bin | $(B)
+	nasm -f bin -dKSECT=$$(( ($$(stat -c %s $(B)/kernel.bin) + 511) / 512 )) $< -o $@
 
 $(B)/entry.o: kernel/entry.asm | $(B)
 	nasm -f elf32 $< -o $@
@@ -23,8 +29,19 @@ $(B)/entry.o: kernel/entry.asm | $(B)
 $(B)/%.o: kernel/%.c kernel/kernel.h Makefile | $(B)
 	gcc $(CFLAGS) -c $< -o $@
 
-$(B)/kernel.elf: $(OBJS) kernel/kernel.ld
-	ld -m elf_i386 -T kernel/kernel.ld -o $@ $(OBJS) $$(gcc -m32 -print-libgcc-file-name)
+$(B)/http.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
+$(B)/http.o: kernel/cacerts.inc
+
+$(B)/ssl/%.o: $(SSLDIR)/src/%.c Makefile
+	@mkdir -p $(@D)
+	@gcc $(CFLAGS) $(SSLFLAGS) -c $< -o $@
+
+$(B)/libssl.a: $(SSLOBJS)
+	@rm -f $@
+	@ar rcs $@ $^
+
+$(B)/kernel.elf: $(OBJS) $(B)/libssl.a kernel/kernel.ld
+	ld -m elf_i386 -T kernel/kernel.ld -Map $(B)/kernel.map -o $@ $(OBJS) $(B)/libssl.a $$(gcc -m32 -print-libgcc-file-name)
 
 $(B)/kernel.bin: $(B)/kernel.elf
 	objcopy -O binary $< $@

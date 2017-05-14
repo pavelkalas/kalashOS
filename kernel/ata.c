@@ -4,6 +4,7 @@
 enum { DATA = 0x1F0, COUNT = 0x1F2, LBA0, LBA1, LBA2, DRIVE, CMD };
 char ata_model[41];
 u32  ata_sectors, ata_rd, ata_wr;
+static bool unflushed;
 
 static int wait_ready(bool drq)
 {
@@ -82,6 +83,14 @@ int ata_write(u32 lba, u32 count, const void *buf)
         if (wait_ready(false)) return -1;
         lba += n; count -= n; ata_wr += n;
     }
-    outb(CMD, 0xE7);                                /* vyprazdnit cache disku */
+    unflushed = true;
+    return 0;
+}
+
+int ata_flush(void)                                 /* pocka, az bude vse zapsane opravdu na disku */
+{
+    if (!unflushed) return 0;
+    unflushed = false;
+    outb(CMD, 0xE7);
     return wait_ready(false);
 }

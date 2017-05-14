@@ -133,8 +133,8 @@ int vsnprintf(char *out, size_t size, const char *fmt, va_list ap)
         else if (*fmt == 's') {
             s = va_arg(ap, char *);
             for (len = 0; s[len] && (prec < 0 || len < prec); len++) { }
-        } else if (*fmt == 'd' || *fmt == 'u' || *fmt == 'x') {
-            u32 v = va_arg(ap, u32), base = *fmt == 'x' ? 16 : 10;
+        } else if (*fmt == 'd' || *fmt == 'u' || *fmt == 'x' || *fmt == 'X') {      /* sestnactkove vzdy velkymi */
+            u32 v = va_arg(ap, u32), base = toup(*fmt) == 'X' ? 16 : 10;
             bool neg = *fmt == 'd' && (int)v < 0;
             if (neg) v = -v;
             s = tmp + sizeof tmp;

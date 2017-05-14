@@ -81,17 +81,20 @@ int fs_init(void)
 /* ---- FAT ---- */
 static void fat_set(u16 c, u16 v) { fat[c] = v; fat_dirty[c / 256] = 1; }
 
+/* Poradi na disku hlidaji ata_flush(): data, pak FAT, pak adresar. */
 static int fat_flush(void)
 {
-    int e = E_OK;
+    int e = ata_flush() ? E_IO : E_OK;
     for (u32 s = 0; s < fat_secs; s++) {
         if (!fat_dirty[s]) continue;
         for (u32 k = 0; k < fat_copies; k++)
             if (ata_write(fat_lba + k * fat_secs + s, 1, &fat[s * 256])) e = E_IO;
         fat_dirty[s] = 0;
     }
-    return e;
+    return ata_flush() ? E_IO : e;
 }
+
+static int put_sector(u32 lba, const void *b) { return ata_write(lba, 1, b) || ata_flush() ? -1 : 0; }
 
 static void chain_free(u16 c)
 {
@@ -374,7 +377,7 @@ static int dir_add(u16 parent, const u8 *raw)
     while ((r = dir_raw(&d)))
         if (!r[0] || r[0] == 0xE5) {
             memcpy(r, raw, 32);
-            return ata_write(d.lba, 1, d.buf) ? E_IO : E_OK;
+            return put_sector(d.lba, d.buf) ? E_IO : E_OK;
         }
     if (!parent) return E_DIRFULL;                  /* koren ma pevnou velikost */
     u16 last = parent, c;
@@ -387,7 +390,7 @@ static int dir_add(u16 parent, const u8 *raw)
     u8 sec[512];
     memset(sec, 0, 512);
     memcpy(sec, raw, 32);
-    return ata_write(clus_lba(c), 1, sec) ? E_IO : E_OK;
+    return put_sector(clus_lba(c), sec) ? E_IO : E_OK;
 }
 
 /* smaze polozku i pripadne dlouhe nazvy (LFN) z Windows/Linuxu pred ni */
@@ -410,7 +413,7 @@ static int dir_remove(u16 parent, u32 lba, u16 off)
             u8 s[512];
             if (ata_read(run[n].lba, 1, s)) return E_IO;
             s[run[n].off] = 0xE5;
-            if (ata_write(run[n].lba, 1, s)) return E_IO;
+            if (put_sector(run[n].lba, s)) return E_IO;
         }
         return E_OK;
     }
@@ -438,7 +441,7 @@ static int commit(Target *t, u16 first, u32 size, const Ent *times)
     u8 s[512];
     if (ata_read(t->e.lba, 1, s)) return E_IO;
     memcpy(s + t->e.off, raw, 32);
-    if (ata_write(t->e.lba, 1, s)) return E_IO;
+    if (put_sector(t->e.lba, s)) return E_IO;
     chain_free(t->e.clus);
     return fat_flush();
 }
@@ -535,7 +538,7 @@ int fs_append(const char *path, const void *buf, u32 len)
     if (!last) wr16(r + 26, first);
     wr32(r + 28, t.e.size + len);
     stamp(r);
-    return ata_write(t.e.lba, 1, s) ? E_IO : E_OK;
+    return put_sector(t.e.lba, s) ? E_IO : E_OK;
 }
 
 int fs_copy(const char *src, const char *dst)
@@ -669,7 +672,7 @@ int fs_rename(const char *src, const char *dst)
     if (dir && s.parent != t.parent) {              /* opravit ".." */
         if (ata_read(clus_lba(s.e.clus), 1, sec)) return E_IO;
         wr16(sec + 32 + 26, t.parent);
-        if (ata_write(clus_lba(s.e.clus), 1, sec)) return E_IO;
+        if (put_sector(clus_lba(s.e.clus), sec)) return E_IO;
     }
     return E_OK;
 }
@@ -712,7 +715,7 @@ int fs_setattr(const char *path, u8 set, u8 clr)
     if (!t.exist) return E_NOTFOUND;
     if (ata_read(t.e.lba, 1, s)) return E_IO;
     s[t.e.off + 11] = (s[t.e.off + 11] | set) & ~clr;
-    return ata_write(t.e.lba, 1, s) ? E_IO : E_OK;
+    return put_sector(t.e.lba, s) ? E_IO : E_OK;
 }
 
 /* ---- vypisy ---- */

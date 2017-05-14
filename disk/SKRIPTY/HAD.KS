@@ -1,6 +1,6 @@
 # Had: šipky řídí, Esc končí. Jídlo je červené.
 W = 60
-H = 20
+H = min(20, height() - 1)       # v terminálu pod editorem je méně místa
 X0 = (width() - W) / 2          # hrací pole na střed
 Y0 = (height() - H) / 2
 
@@ -27,7 +27,8 @@ func nove_jidlo() {
 cls()
 color(0x0B)
 box(X0, Y0, W, H, "HAD")
-had = [[10, 10], [9, 10], [8, 10]]
+R = H / 2
+had = [[10, R], [9, R], [8, R]]
 dx = 1
 dy = 0
 body = 0

@@ -30,7 +30,7 @@ void cpu_init(void)
     __asm__ volatile("lidt %0" :: "m"(idtr));
     pic_init();
     u16 div = 1193182 / 100;
-    outb(0x43, 0x36);
+    outb(0x43, 0x34);
     outb(0x40, div & 0xFF);
     outb(0x40, div >> 8);
 }
@@ -57,6 +57,28 @@ static void panic(const Regs *r)
     for (;;) __asm__ volatile("cli; hlt");
 }
 
+void irq_enable(int line)
+{
+    if (line >= 8) { outb(0xA1, inb(0xA1) & ~(1 << (line - 8))); line = 2; }
+    outb(0x21, inb(0x21) & ~(1 << line));
+}
+
+u32 usec(void)
+{
+    u32 t, c;
+    do {                                            /* tik nesmi prijit mezi ctenim */
+        t = ticks;
+        outb(0x43, 0);
+        c = inb(0x40);
+        c |= inb(0x40) << 8;
+    } while (t != ticks);
+    c = 11931 - (c > 11931 ? 11931 : c);
+    return t * 10000 + c * 10000 / 11931;
+}
+
+u32  pci_read(u32 a)         { outl(0xCF8, 0x80000000 | a); return inl(0xCFC); }
+void pci_write(u32 a, u32 v) { outl(0xCF8, 0x80000000 | a); outl(0xCFC, v); }
+
 /* zatizeni: v kolika ze 100 tiku za sekundu procesor nespal */
 static void timer_tick(void)
 {
@@ -82,6 +104,7 @@ void isr_handler(Regs *r)
     if (r->num < 32) panic(r);
     if (r->num == 0x20) timer_tick();
     else if (r->num == 0x21) kbd_irq();
+    else if ((int)r->num == 0x20 + net_irq_line) net_irq();
     if (r->num >= 0x28) outb(0xA0, 0x20);
     outb(0x20, 0x20);
 }

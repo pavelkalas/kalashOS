@@ -1,11 +1,11 @@
-/* Obraz: 1200x900 (Bochs/QEMU VBE) s vlastnim vykreslovanim pisma, nebo VGA text
+/* Obraz: 1024x768 (Bochs/QEMU VBE) s vlastnim vykreslovanim pisma, nebo VGA text
  * 80x25. K tomu softwarove blikani, ceske znaky (CP852) a terminal. */
 #include "kernel.h"
 
 #define N (SCR_W * SCR_H)
 #define MAXN (MAX_W * MAX_H)
-#define FB_W 1200
-#define FB_H 900
+#define FB_W 1024
+#define FB_H 768
 int scr_w = 80, scr_h = 25;
 static volatile u16 *const vram = (u16 *)0xB8000;
 u16 cell[MAXN], shown[MAXN];                 /* obsah; co je prave videt (cte i test) */
@@ -95,20 +95,12 @@ static void draw_cell(int i)
 {
     const u8 *g = font[shown[i] & 0xFF];
     u32 fg = pal32[shown[i] >> 8 & 15], bg = pal32[shown[i] >> 12];
-    volatile u32 *p = fb + (2 + i / scr_w * 16) * FB_W + i % scr_w * 8;
+    volatile u32 *p = fb + (FB_H % 16 / 2 + i / scr_w * 16) * FB_W + i % scr_w * 8;
     int from = cur_on && cur_vis && i == cur_y * scr_w + cur_x ? (cur_block ? 0 : 13) : 16;
     for (int y = 0; y < 16; y++, p += FB_W) {
         u8 bits = y >= from ? 0xFF : g[y];
         for (int x = 0; x < 8; x++) p[x] = bits & (0x80 >> x) ? fg : bg;
     }
-}
-
-static u32 pci_read(u32 addr)
-{
-    __asm__ volatile("outl %0,%1" :: "a"(0x80000000 | addr), "Nd"((u16)0xCF8));
-    u32 v;
-    __asm__ volatile("inl %1,%0" : "=a"(v) : "Nd"((u16)0xCFC));
-    return v;
 }
 
 static u16 vbe(u16 reg) { outw(0x1CE, reg); return inw(0x1CF); }
@@ -235,6 +227,7 @@ void v_init(void)
     font_init();
     palette_init();
     gfx_init();
+    term_window(1, scr_h - 2);
     for (int i = 0; i < N; i++) shown[i] = 0xFFFF;
     v_fill(0, 0, SCR_W, SCR_H, ' ', 0x07);
     v_cursor_show(false);
@@ -245,7 +238,8 @@ void v_init(void)
 static u16 sback[SB_LINES][MAX_W];          /* kruhova historie odrolovanych radku */
 static int sb_count, sb_head;
 
-int term_x, term_y = TERM_TOP;
+int term_top = 1, term_bot = 23;
+int term_x, term_y = 1;
 u8  term_base = 0x07;
 static u8 tattr = 0x07;
 static bool paging;
@@ -253,6 +247,8 @@ static int  page_lines;
 static char *cap;
 static u32  cap_len, cap_max;
 static bool cap_over;
+
+void term_window(int top, int bot) { term_top = top; term_bot = bot; }
 
 void term_color(u8 a) { tattr = a; }
 

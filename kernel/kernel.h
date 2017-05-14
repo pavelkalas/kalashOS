@@ -12,11 +12,13 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "2.0"
+#define OS_VER  "2.1"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
+static inline void outl(u16 p, u32 v) { __asm__ volatile("outl %0,%1" :: "a"(v), "Nd"(p)); }
+static inline u32  inl(u16 p)  { u32 v; __asm__ volatile("inl %1,%0" : "=a"(v) : "Nd"(p)); return v; }
 static inline void outw(u16 p, u16 v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
 static inline u8   inb(u16 p)  { u8 v;  __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(p)); return v; }
 static inline u16  inw(u16 p)  { u16 v; __asm__ volatile("inw %1,%0" : "=a"(v) : "Nd"(p)); return v; }
@@ -46,6 +48,10 @@ typedef struct { u32 edi, esi, ebp, esp, ebx, edx, ecx, eax, num, err, eip, cs, 
 typedef struct { int year, mon, day, hour, min, sec; } DateTime;
 extern volatile u32 ticks;              /* 100 Hz */
 void cpu_init(void);
+u32  usec(void);                        /* mikrosekundy od startu (pretece po 71 min) */
+void irq_enable(int line);
+u32  pci_read(u32 addr);                /* sbernice 0: zarizeni << 11 | funkce << 8 | registr */
+void pci_write(u32 addr, u32 v);
 void rtc_read(DateTime *t);
 void rtc_write(const DateTime *t);
 u32  mem_total_kb(void);
@@ -58,12 +64,13 @@ void poweroff(void) __attribute__((noreturn));
 /* ---- video.c ---- */
 #define MAX_W 160
 #define MAX_H 60
-extern int scr_w, scr_h;                /* 150x56 (1200x900) nebo 80x25 (textovy rezim VGA) */
+extern int scr_w, scr_h;                /* 128x48 (1024x768) nebo 80x25 (textovy rezim VGA) */
 #define SCR_W scr_w
 #define SCR_H scr_h
 #define FOOT  (scr_h - 1)               /* radek paticky */
-#define TERM_TOP 1                      /* radek 0 = hlavicka, posledni = paticka */
-#define TERM_BOT (scr_h - 2)
+extern int term_top, term_bot;          /* okno terminalu; editor si ho zmensi na spodni cast */
+#define TERM_TOP term_top                     /* radek 0 = hlavicka, posledni = paticka */
+#define TERM_BOT term_bot
 #define TERM_ROWS (TERM_BOT - TERM_TOP + 1)
 enum { BL_NONE, BL_HIDE, BL_SWAP };     /* styly blikani znaku */
 
@@ -81,6 +88,7 @@ void v_save(Screen *s);
 void v_restore(const Screen *s);
 void v_blink_tick(void);
 
+void term_window(int top, int bot);
 extern int  term_x, term_y;
 extern u8   term_base;                  /* zakladni barva terminalu */
 void term_clear(void);
@@ -110,6 +118,7 @@ extern volatile u32 kbd_count;
 void kbd_init(void);
 void kbd_irq(void);
 int  getkey(void);
+extern void (*key_wait_hook)(bool waiting);     /* program ceka na klavesnici */
 bool kbd_hit(void);
 void kbd_flush(void);
 
@@ -119,11 +128,12 @@ extern u32  ata_sectors, ata_rd, ata_wr;   /* velikost, prectene a zapsane sekto
 bool ata_init(void);
 int  ata_read(u32 lba, u32 count, void *buf);    /* 0 = OK */
 int  ata_write(u32 lba, u32 count, const void *buf);
+int  ata_flush(void);
 
 /* ---- fat.c ---- */
 enum { A_RO = 1, A_HID = 2, A_SYS = 4, A_VOL = 8, A_DIR = 16, A_ARC = 32 };
 enum { E_OK, E_NOTFOUND = -20, E_NOPATH, E_EXISTS, E_BADNAME, E_FULL, E_IO, E_ISDIR, E_NOTDIR,
-       E_NOTEMPTY, E_RDONLY, E_DIRFULL, E_TOOBIG, E_INUSE, E_SAME, E_INSIDE };
+       E_NOTEMPTY, E_RDONLY, E_DIRFULL, E_TOOBIG, E_INUSE, E_SAME, E_INSIDE, E_NET /* popis v net_error */ };
 typedef struct { char name[13]; u8 attr; u16 clus, time, date; u32 size, lba; u16 off; } Ent;
 typedef struct { u16 clus, cur; u32 sec, lba; int off; bool end; u8 buf[512]; } Dir;
 
@@ -175,7 +185,7 @@ void ui_msg(const char *title, const char *msg, bool warn);
 bool ui_input(const char *title, const char *label, char *buf, int max);
 bool ui_password(const char *title, const char *label, char *buf, int max);
 /* text, ktery se do sirky w nevejde, sam roluje; kazde misto ma svuj slot */
-enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_PATH, SC_LINES, SC_MAX = SC_LINES + MAX_H };
+enum { SC_TITLE, SC_LEFT, SC_RIGHT, SC_LINES, SC_MAX = SC_LINES + MAX_H };
 void ui_scroll(int slot, int x, int y, int w, const char *text, u8 attr);
 void ui_slide(int slot, int x, int y, int w, const char *text, u8 attr);     /* klouze i kratky text */
 void ui_scroll_clear(void);              /* zrusi vse krome titulku */
@@ -201,19 +211,56 @@ void shell_run(void) __attribute__((noreturn));
 void shell_exec(char *line);             /* provede radek jako z terminalu */
 int  shell_output(char *line, char *buf, int max);      /* totez, vystup do buf; -1 = nelze */
 void shell_run_file(const char *path);   /* spusti .KS/.BAT na cele obrazovce a pocka na klavesu */
-int  readline(char *buf, int max, bool shell);
+enum { RL_INPUT, RL_SHELL, RL_PANE };    /* cteni vstupu, prikazu, prikazu v editoru */
+int  readline(char *buf, int max, int mode);     /* 0 Ctrl+C, 1 Enter, 2 Ctrl+Z, 3 Esc, 4 F7 */
+void shell_prompt(void);
+void shell_run_here(const char *path);   /* spusti soubor v aktualnim okne terminalu */
 bool is_runnable(const char *name);
 int  script_run(const char *path, int argc, char **argv);  /* 0 = OK, >0 = radek chyby, <0 = chyba souboru */
+void script_list(void);                  /* vypise vsechny funkce podle navodu */
+void shell_exec_line(char *line);        /* jako shell_exec, ale uklidi Ctrl+C a strankovani */
 bool script_keyword(const char *s, int len);
 u8   code_color(const char *b, int len, int p);     /* barva znaku; volat od zacatku radku postupne */
 bool shell_cmd_info(int i, const char **name, const char **usage, const char **desc);
 
+/* ---- net.c ---- */
+typedef struct { u8 mac[6]; u32 ip, mask, gw, dns, expires, rx, tx; } NetInfo;
+extern NetInfo net;
+extern char net_error[160];
+extern int  net_irq_line;
+bool net_init(void);
+bool net_present(void);
+bool net_link(void);
+void net_irq(void);
+void net_poll(void);
+int  net_up(bool renew);                 /* ziska adresu z DHCP, kdyz ji jeste nemame */
+int  net_resolve(const char *host, u32 *ip);
+int  net_ping(u32 ip, u32 *us, int *ttl);
+char *net_ipstr(u32 ip, char *b);
+int  tcp_connect(u32 ip, u16 port);
+int  tcp_send(const void *data, int len);
+int  tcp_recv(void *buf, int max);
+void tcp_close(void);
+
+/* ---- http.c ---- */
+typedef struct HttpReq {
+    const char *url, *body, *type;       /* body != NULL => POST */
+    int blen;
+    bool insecure;                       /* neoverovat certifikat */
+    int (*sink)(struct HttpReq *q, const u8 *data, int n);  /* 0 = pokracovat */
+    int received, length;                /* length -1 = neznama */
+} HttpReq;
+u32  rand32(void);
+int  http_request(HttpReq *q);
+int  http_download(const char *url, const char *path, bool insecure, bool show);
+
 /* ---- ksdoc.c: navod vedle editoru ---- */
-void doc_draw(int x, int w, bool focus, bool script);
+void doc_draw(int x, int w, int rows, bool focus, bool script);
 bool doc_key(int k);
 void doc_find(const char *word, int len);            /* vybere heslo podle slova */
 const char *doc_example(bool script);
 extern int script_error_line;            /* posledni chyba, 0 = zadna */
+extern bool script_stopped;              /* skript prerusil uzivatel (Ctrl+C) */
 void edit_run(const char *path, bool readonly);
 void kc_run(void);
 void sysmon_run(void);

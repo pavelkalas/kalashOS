@@ -1,9 +1,10 @@
 /* KalashScript - interpret skriptu .KS
  *
- * Text -> strom (Node) -> primo provadeni. Hodnoty: cislo (32 bit), text, pole, null.
- * Texty a pole maji pocitadlo odkazu. Pamet je ze spolecneho bloku, ktery se po
+ * Text -> strom (Node) -> primo provadeni. Hodnoty: cislo (32 bit), text, pole, mapa, null.
+ * Texty, pole a mapy maji pocitadlo odkazu. Pamet je ze spolecneho bloku, ktery se po
  * skonceni nejvyssiho skriptu cely zahodi, takze chyba (longjmp) nic neztrati. */
 #include "kernel.h"
+#include "cp852.inc"
 
 /* ---- pamet: bloky velikosti 2^k ---- */
 #define POOL (8u * 1024 * 1024)
@@ -13,14 +14,17 @@ static u8    pool[POOL] __attribute__((aligned(16)));
 static u32   pool_top;
 static void *bucket[24];
 
-enum { V_NULL, V_INT, V_STR, V_ARR };
+enum { V_NULL, V_INT, V_STR, V_ARR, V_MAP };
 typedef struct Arr Arr;
+typedef struct Map Map;
 typedef struct { int ref, len; char d[]; } Str;
-typedef struct { u8 t; union { int i; Str *s; Arr *a; }; } V;
+typedef struct { u8 t; union { int i; Str *s; Arr *a; Map *m; }; } V;
 struct Arr { int ref, n, cap; V *v; };
+struct Map { int ref; Arr *k, *v; };                /* klice (texty) a hodnoty v poradi vlozeni */
 
 enum { N_CONST, N_VAR, N_BIN, N_AND, N_OR, N_NOT, N_NEG, N_CALL, N_INDEX, N_LIST, N_ASSIGN,
-       N_IF, N_WHILE, N_FOR, N_EACH, N_BLOCK, N_RETURN, N_BREAK, N_CONTINUE, N_FUNC };
+       N_IF, N_WHILE, N_FOR, N_EACH, N_BLOCK, N_RETURN, N_BREAK, N_CONTINUE, N_FUNC,
+       N_COND, N_MAP, N_TRY };
 typedef struct Node {
     u8 type, local;
     u16 op;
@@ -35,6 +39,8 @@ typedef struct Node {
 typedef struct { const char **name; V *val; int n, cap; } Env;
 enum { T_EOF, T_NL, T_NUM, T_STR, T_NAME, T_OP };
 
+typedef struct Try { void *jb[5]; struct Try *up; Env *env; int depth; } Try;
+
 typedef struct State {
     void *jb[5];
     const char *src, *p, *file;
@@ -48,12 +54,29 @@ typedef struct State {
     V ret;
     Arr *args;
     bool ended;                                     /* exit() - neni to chyba */
+    Try *tr;                                        /* nejblizsi try { } */
+    char err[200];
     struct State *up;
 } State;
 
 static State *S;
 int script_error_line;
+bool script_stopped;
 static u32 seed;
+
+static void raise(const char *m, bool fatal) __attribute__((noreturn));
+static void raise(const char *m, bool fatal)
+{
+    if (S->tr && !fatal) {
+        strlcpy(S->err, m, sizeof S->err);
+        __builtin_longjmp(S->tr->jb, 1);
+    }
+    script_error_line = S->line;
+    script_stopped = fatal;
+    if (term_x) kerr("\n");
+    kerr("%s, řádek %d: %s\n", S->file, S->line, m);
+    __builtin_longjmp(S->jb, 1);
+}
 
 static void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void die(const char *fmt, ...)
@@ -63,11 +86,12 @@ static void die(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(m, sizeof m, fmt, ap);
     va_end(ap);
-    script_error_line = S->line;
-    if (term_x) kerr("\n");
-    kerr("%s, řádek %d: %s\n", S->file, S->line, m);
-    __builtin_longjmp(S->jb, 1);
+    raise(m, false);
 }
+
+/* Ctrl+C nejde zachytit pres try */
+static void stop(void) __attribute__((noreturn));
+static void stop(void) { raise("Přerušeno klávesou Ctrl+C", true); }
 
 static void *mem(u32 n)
 {
@@ -129,6 +153,7 @@ static V keep(V v)
 {
     if (v.t == V_STR) v.s->ref++;
     else if (v.t == V_ARR) v.a->ref++;
+    else if (v.t == V_MAP) v.m->ref++;
     return v;
 }
 
@@ -139,6 +164,10 @@ static void drop(V v)
         for (int i = 0; i < v.a->n; i++) drop(v.a->v[i]);
         mfree(v.a->v);
         mfree(v.a);
+    } else if (v.t == V_MAP && !--v.m->ref) {
+        drop((V){ .t = V_ARR, .a = v.m->k });
+        drop((V){ .t = V_ARR, .a = v.m->v });
+        mfree(v.m);
     }
 }
 
@@ -154,7 +183,35 @@ static void apush(Arr *a, V v)                      /* prebira v */
     a->v[a->n++] = v;
 }
 
-static bool truth(V v) { return v.t == V_INT ? v.i != 0 : v.t == V_STR ? v.s->len > 0 : v.t == V_ARR ? v.a->n > 0 : false; }
+static V vmap(void)
+{
+    V v = { .t = V_MAP };
+    v.m = mem(sizeof(Map));
+    v.m->ref = 1;
+    v.m->k = varr(8).a;
+    v.m->v = varr(8).a;
+    return v;
+}
+
+static int mfind(const Map *m, const Str *k)
+{
+    for (int i = 0; i < m->k->n; i++) {
+        const Str *x = m->k->v[i].s;
+        if (x == k || (x->len == k->len && !memcmp(x->d, k->d, k->len))) return i;
+    }
+    return -1;
+}
+
+static void mset(Map *m, Str *k, V v)               /* prebira v, klic si podrzi */
+{
+    int i = mfind(m, k);
+    if (i < 0) { apush(m->k, keep((V){ .t = V_STR, .s = k })); apush(m->v, v); return; }
+    V old = m->v->v[i];
+    m->v->v[i] = v;
+    drop(old);
+}
+
+static bool truth(V v) { return v.t == V_MAP ? v.m->k->n > 0 : v.t == V_INT ? v.i != 0 : v.t == V_STR ? v.s->len > 0 : v.t == V_ARR ? v.a->n > 0 : false; }
 
 static V concat(const char *a, int an, const char *b, int bn)
 {
@@ -178,7 +235,20 @@ static V tostr(V v, int level)                      /* nova hodnota, v zustava *
     if (v.t == V_STR) return keep(v);
     if (v.t == V_NULL) return vstr("null");
     if (v.t == V_INT) { snprintf(b, sizeof b, "%d", v.i); return vstr(b); }
-    if (level > 4) return vstr("[...]");
+    if (level > 4) return vstr(v.t == V_MAP ? "{...}" : "[...]");
+    if (v.t == V_MAP) {
+        V r = vstr("{");
+        for (int i = 0; i < v.m->k->n; i++) {
+            Str *k = v.m->k->v[i].s;
+            if (i) r = append(r, ", ", 2);
+            r = append(r, k->d, k->len);
+            r = append(r, ": ", 2);
+            V e = tostr(v.m->v->v[i], level + 1);
+            r = append(r, e.s->d, e.s->len);
+            drop(e);
+        }
+        return append(r, "}", 1);
+    }
     V r = vstr("[");
     for (int i = 0; i < v.a->n; i++) {
         if (i) r = append(r, ", ", 2);
@@ -189,7 +259,7 @@ static V tostr(V v, int level)                      /* nova hodnota, v zustava *
     return append(r, "]", 1);
 }
 
-static const char *tname(V v) { static const char *n[] = { "null", "číslo", "text", "pole" }; return n[v.t]; }
+static const char *tname(V v) { static const char *n[] = { "null", "číslo", "text", "pole", "mapa" }; return n[v.t]; }
 
 static int scmp(const Str *a, const Str *b)
 {
@@ -200,12 +270,12 @@ static int scmp(const Str *a, const Str *b)
 static bool equal(V a, V b)
 {
     if (a.t != b.t) return false;
-    return a.t == V_INT ? a.i == b.i : a.t == V_STR ? !scmp(a.s, b.s) : a.t == V_ARR ? a.a == b.a : true;
+    return a.t == V_INT ? a.i == b.i : a.t == V_STR ? !scmp(a.s, b.s) : a.t == V_ARR ? a.a == b.a : a.t == V_MAP ? a.m == b.m : true;
 }
 
 /* ---- lexer ---- */
 static const char *const keywords[] = { "if", "else", "while", "for", "to", "step", "in", "func", "return", "break",
-    "continue", "let", "and", "or", "not", "true", "false", "null", NULL };
+    "continue", "let", "and", "or", "not", "true", "false", "null", "try", "catch", NULL };
 
 bool script_keyword(const char *s, int len)
 {
@@ -265,6 +335,7 @@ static void next(void)
         if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) for (p += 2; hexval(*p) >= 0; p++) n = n * 16 + hexval(*p);
         else for (; isdig(*p); p++) n = n * 10 + (*p - '0');
         if (alpha(*p)) die("Neplatné číslo");
+        if (*p == '.' && isdig(p[1])) die("Desetinná čísla jazyk neumí, jen celá");
         S->tok = T_NUM;
         S->num = n;
     } else if (alpha(*p)) {
@@ -353,6 +424,26 @@ static Node *primary(void)
     else if (S->tok == T_STR) { n = node(N_CONST); n->val.t = V_STR; n->val.s = S->str; next(); }
     else if (isop('(')) { open(); n = expr(); close(')'); }
     else if (isop('[')) { n = node(N_LIST); open(); n->a = list_until(']'); }
+    else if (isop('{')) {                           /* mapa { klic: hodnota, "text": hodnota } */
+        n = node(N_MAP);
+        open();
+        for (Node **t = &n->a; !isop('}');) {
+            Node *e = node(N_CONST);
+            char b[16];
+            if (S->tok == T_NAME) e->val = vstr(S->name);
+            else if (S->tok == T_STR) e->val = (V){ .t = V_STR, .s = S->str };
+            else if (S->tok == T_NUM) { snprintf(b, sizeof b, "%d", S->num); e->val = vstr(b); }
+            else die("Očekávám klíč mapy");
+            next();
+            need_op(':');
+            e->a = expr();
+            *t = e;
+            t = &e->next;
+            if (!isop(',')) break;
+            next();
+        }
+        close('}');
+    }
     else if (iskw("true") || iskw("false")) { n = node(N_CONST); n->val = vint(iskw("true")); next(); }
     else if (iskw("null")) { n = node(N_CONST); next(); }
     else if (S->tok == T_NAME) {
@@ -363,12 +454,17 @@ static Node *primary(void)
         if (isop('(')) { n->type = N_CALL; open(); n->a = list_until(')'); }
     } else if (S->tok == T_OP) die("Nečekaný znak '%c'", S->op & 0xFF);
     else die("Neúplný výraz");
-    while (isop('[')) {
+    while (isop('[') || isop('.')) {
         Node *x = node(N_INDEX);
-        open();
         x->a = n;
-        x->b = expr();
-        close(']');
+        if (isop('[')) { open(); x->b = expr(); close(']'); }
+        else {                                      /* m.klic = m["klic"] */
+            next();
+            if (S->tok != T_NAME) die("Za tečkou očekávám klíč mapy");
+            x->b = node(N_CONST);
+            x->b->val = vstr(S->name);
+            next();
+        }
         n = x;
     }
     return n;
@@ -446,6 +542,17 @@ static Node *expr(void)
         n->b = and_expr();
         l = n;
     }
+    if (isop('?')) {                                /* podminka ? ano : ne */
+        Node *n = node(N_COND);
+        next(); skip_nl();
+        n->a = l;
+        n->b = expr();
+        skip_nl();
+        need_op(':');
+        skip_nl();
+        n->c = expr();
+        l = n;
+    }
     S->depth--;
     return l;
 }
@@ -473,6 +580,17 @@ static Node *statement(bool top)
             next();
             n->c = iskw("if") ? statement(false) : block();
         } else { S->p = p; S->tok = tok; S->op = op; S->line = line; }
+        return n;
+    }
+    if (iskw("try")) {
+        n = node(N_TRY);
+        next();
+        n->a = block();
+        skip_nl();
+        if (!iskw("catch")) die("Za blokem try chybí catch");
+        next();
+        if (!isop('{')) n->name = new_name();
+        n->b = block();
         return n;
     }
     if (iskw("while")) { n = node(N_WHILE); next(); n->a = expr(); n->b = block(); return n; }
@@ -520,7 +638,7 @@ static Node *statement(bool top)
     Node *l = expr();
     int op = S->tok == T_OP ? S->op : 0;
     if (op == '=' || (op >> 8 == '=' && strchr("+-*/%", op & 0xFF))) {
-        if (l->type != N_VAR && l->type != N_INDEX) die("Vlevo od = musí být proměnná nebo prvek pole");
+        if (l->type != N_VAR && l->type != N_INDEX) die("Vlevo od = musí být proměnná, prvek pole nebo klíč mapy");
         n = node(N_ASSIGN);
         n->local = let;
         n->op = op == '=' ? 0 : op & 0xFF;
@@ -609,7 +727,7 @@ static int exec(Node *n);
 static void tick(void)                              /* mezi prikazy: Ctrl+C a blikani */
 {
     static u32 last;
-    if (kbd_break) die("Přerušeno klávesou Ctrl+C");
+    if (kbd_break) stop();
     if (ticks != last) { last = ticks; ui_idle(); }
 }
 
@@ -662,6 +780,45 @@ static int index_of(V i, int n)
     return k;
 }
 
+static V run_func(Node *fn, V *a, int argc)         /* parametry prebira */
+{
+    if (argc != fn->op) die("%s: čekám %d parametrů, dostal jsem %d", fn->name, fn->op, argc);
+    Env e = { 0 }, *old = S->env;
+    int i = 0;
+    for (Node *p = fn->a; p; p = p->next) *env_add(&e, p->name) = a[i++];
+    S->env = &e;
+    V r = exec(fn->b) == F_RETURN ? S->ret : vnull();
+    S->ret = vnull();
+    S->env = old;
+    for (i = 0; i < e.n; i++) drop(e.val[i]);
+    mfree(e.name);
+    mfree(e.val);
+    return r;
+}
+
+static V run_builtin(const BI *b, V *a, int argc)
+{
+    if (argc < b->min || argc > b->max) die("%s: chybný počet parametrů (%d)", b->name, argc);
+    V r = b->fn(a, argc);
+    for (int i = 0; i < argc; i++) drop(a[i]);
+    return r;
+}
+
+static void resolve(const char *name, Node **fn, int *bi)
+{
+    for (Node *f = S->funcs; f; f = f->next) if (!strcmp(f->name, name)) { *fn = f; return; }
+    for (int i = 0; i < nbuiltins(); i++) if (!strcmp(builtins[i].name, name)) { *bi = i + 1; return; }
+    die("Neznámá funkce %s", name);
+}
+
+static V invoke(const char *name, V *a, int argc)   /* funkce podle jmena v textu */
+{
+    Node *fn = NULL;
+    int bi = 0;
+    resolve(name, &fn, &bi);
+    return fn ? run_func(fn, a, argc) : run_builtin(&builtins[bi - 1], a, argc);
+}
+
 static V call(Node *n)
 {
     V a[MAXARGS];
@@ -671,31 +828,8 @@ static V call(Node *n)
         a[argc++] = eval(x);
     }
     S->line = n->line;
-    if (!n->fn && !n->bi) {
-        for (Node *f = S->funcs; f; f = f->next) if (f->name == n->name) n->fn = f;
-        for (int i = 0; !n->fn && i < nbuiltins(); i++) if (!strcmp(builtins[i].name, n->name)) n->bi = i + 1;
-        if (!n->fn && !n->bi) die("Neznámá funkce %s", n->name);
-    }
-    V r;
-    if (n->bi) {
-        const BI *b = &builtins[n->bi - 1];
-        if (argc < b->min || argc > b->max) die("%s: chybný počet parametrů (%d)", b->name, argc);
-        r = b->fn(a, argc);
-        for (int i = 0; i < argc; i++) drop(a[i]);
-        return r;
-    }
-    if (argc != n->fn->op) die("%s: čekám %d parametrů, dostal jsem %d", n->name, n->fn->op, argc);
-    Env e = { 0 }, *old = S->env;
-    int i = 0;
-    for (Node *p = n->fn->a; p; p = p->next) *env_add(&e, p->name) = a[i++];
-    S->env = &e;
-    r = exec(n->fn->b) == F_RETURN ? S->ret : vnull();
-    S->ret = vnull();
-    S->env = old;
-    for (i = 0; i < e.n; i++) drop(e.val[i]);
-    mfree(e.name);
-    mfree(e.val);
-    return r;
+    if (!n->fn && !n->bi) resolve(n->name, &n->fn, &n->bi);
+    return n->bi ? run_builtin(&builtins[n->bi - 1], a, argc) : run_func(n->fn, a, argc);
 }
 
 static V eval(Node *n)
@@ -732,14 +866,29 @@ static V eval(Node *n)
         r = varr(4);
         for (Node *x = n->a; x; x = x->next) apush(r.a, eval(x));
         break;
+    case N_MAP:
+        r = vmap();
+        for (Node *x = n->a; x; x = x->next) mset(r.m, x->val.s, eval(x->a));
+        break;
+    case N_COND:
+        a = eval(n->a);
+        r = eval(truth(a) ? n->b : n->c);
+        drop(a);
+        break;
     case N_INDEX:
         a = eval(n->a);
         b = eval(n->b);
         S->line = n->line;
         if (a.t == V_ARR) r = keep(a.a->v[index_of(b, a.a->n)]);
         else if (a.t == V_STR) r = vstrn(a.s->d + index_of(b, a.s->len), 1);
-        else die("%s nelze indexovat", tname(a));
+        else if (a.t == V_MAP) {
+            V k = tostr(b, 0);
+            int i = mfind(a.m, k.s);
+            r = i < 0 ? vnull() : keep(a.m->v->v[i]);
+            drop(k);
+        } else die("%s nelze indexovat", tname(a));
         drop(a);
+        drop(b);
         break;
     default: die("Chyba interpretu");
     }
@@ -762,7 +911,18 @@ static void assign(Node *n)
     }
     V arr = eval(n->a->a), idx = eval(n->a->b), v = eval(n->b);
     S->line = n->line;
-    if (arr.t != V_ARR) die("Měnit po prvcích lze jen pole, ne %s", tname(arr));
+    if (arr.t == V_MAP) {
+        V k = tostr(idx, 0);
+        int at = mfind(arr.m, k.s);
+        if (n->op && at >= 0) v = binop(n->op, keep(arr.m->v->v[at]), v);
+        else if (n->op && n->op != '+') die("Klíč %s v mapě není", k.s->d);     /* += na novem klici zacina od nuly */
+        mset(arr.m, k.s, v);
+        drop(k);
+        drop(idx);
+        drop(arr);
+        return;
+    }
+    if (arr.t != V_ARR) die("Měnit po prvcích lze jen pole a mapu, ne %s", tname(arr));
     int i = index_of(idx, arr.a->n);
     if (n->op) v = binop(n->op, keep(arr.a->v[i]), v);
     V old = arr.a->v[i];
@@ -779,6 +939,23 @@ static int loop_num(Node *n)
 }
 
 static bool cond(Node *n) { V v = eval(n); bool t = truth(v); drop(v); return t; }
+
+static __attribute__((noinline)) int run_try(Node *n)
+{
+    Try t = { .up = S->tr, .env = S->env, .depth = S->depth };
+    if (__builtin_setjmp(t.jb)) {
+        S->tr = t.up;
+        S->env = t.env;
+        S->depth = t.depth;
+        S->ret = vnull();
+        if (n->name) set_var(n->name, vstr(S->err), false);
+        return exec(n->b);
+    }
+    S->tr = &t;
+    int f = exec(n->a);
+    S->tr = t.up;
+    return f;
+}
 
 static int exec(Node *n)
 {
@@ -815,7 +992,13 @@ static int exec(Node *n)
     case N_EACH: {
         V l = eval(n->a);
         S->line = n->line;
-        if (l.t != V_ARR && l.t != V_STR) die("for ... in potřebuje pole nebo text");
+        if (l.t == V_MAP) {                         /* klice; kopie, aby slo mapu v cyklu menit */
+            V k = varr(l.m->k->n);
+            for (int i = 0; i < l.m->k->n; i++) apush(k.a, keep(l.m->k->v[i]));
+            drop(l);
+            l = k;
+        }
+        if (l.t != V_ARR && l.t != V_STR) die("for ... in potřebuje pole, mapu nebo text");
         for (int i = 0; i < (l.t == V_ARR ? l.a->n : l.s->len); i++) {
             set_var(n->name, l.t == V_ARR ? keep(l.a->v[i]) : vstrn(l.s->d + i, 1), false);
             f = exec(n->d);
@@ -824,6 +1007,7 @@ static int exec(Node *n)
         drop(l);
         break;
     }
+    case N_TRY: f = run_try(n); break;
     case N_RETURN: {
         V v = n->a ? eval(n->a) : vnull();
         S->ret = v;
@@ -896,9 +1080,9 @@ static V f_input(ARGS)
 {
     char b[200];
     if (n) emit(a, 1);
-    int r = readline(b, sizeof b, false);
+    int r = readline(b, sizeof b, RL_INPUT);
     v_cursor_show(false);
-    if (!r) { kbd_break = false; die("Přerušeno klávesou Ctrl+C"); }
+    if (!r) { kbd_break = false; stop(); }
     return vstr(b);
 }
 
@@ -930,7 +1114,7 @@ static V f_sleep(ARGS)
 static V f_msg(ARGS) { (void)n; ui_msg(T(a, 0)->d, T(a, 1)->d, false); return vnull(); }
 static V f_ask(ARGS) { (void)n; return vint(ui_ask(T(a, 0)->d, T(a, 1)->d, "Ano|Ne", false) == 0); }
 
-static V f_len(ARGS) { (void)n; return vint(a[0].t == V_ARR ? a[0].a->n : T(a, 0)->len); }
+static V f_len(ARGS) { (void)n; return vint(a[0].t == V_MAP ? a[0].m->k->n : a[0].t == V_ARR ? a[0].a->n : T(a, 0)->len); }
 static V f_str(ARGS) { (void)n; return tostr(a[0], 0); }
 static V f_type(ARGS) { (void)n; return vstr(tname(a[0])); }
 static V f_int(ARGS)
@@ -943,7 +1127,8 @@ static V f_int(ARGS)
     if (neg) p++;
     if (!isdig(*p)) return vnull();                 /* neni cislo */
     u32 v = 0;
-    for (; isdig(*p); p++) v = v * 10 + (*p - '0');
+    if (*p == '0' && toup(p[1]) == 'X' && hexval(p[2]) >= 0) for (p += 2; hexval(*p) >= 0; p++) v = v * 16 + hexval(*p);
+    else for (; isdig(*p); p++) v = v * 10 + (*p - '0');
     while (*p == ' ') p++;
     return *p ? vnull() : vint(neg ? 0u - v : v);
 }
@@ -1091,16 +1276,27 @@ static V f_array(ARGS)
     return r;
 }
 
+static const char *less_fn;                         /* sort(pole, "funkce") */
 static bool less(V x, V y)
 {
+    if (less_fn) {
+        const char *f = less_fn;
+        V p[2] = { keep(x), keep(y) };
+        less_fn = NULL;                             /* funkce muze sama radit */
+        V r = invoke(f, p, 2);
+        bool t = truth(r);
+        less_fn = f;
+        drop(r);
+        return t;
+    }
     if (x.t != y.t || (x.t != V_INT && x.t != V_STR)) die("Řadit lze jen samá čísla nebo samé texty");
     return x.t == V_INT ? x.i < y.i : scmp(x.s, y.s) < 0;
 }
 static V f_sort(ARGS)                               /* nove pole; slucovani zdola */
 {
-    (void)n;
     Arr *l = L(a, 0);
     V r = varr(l->n), t = varr(l->n);
+    less_fn = n > 1 ? T(a, 1)->d : NULL;
     for (int i = 0; i < l->n; i++) apush(r.a, keep(l->v[i]));
     for (int w = 1; w < l->n; w *= 2) {
         for (int lo = 0; lo < l->n; lo += 2 * w) {
@@ -1111,6 +1307,7 @@ static V f_sort(ARGS)                               /* nove pole; slucovani zdol
         V *x = r.a->v; r.a->v = t.a->v; t.a->v = x;
     }
     if (l->n == 1) less(r.a->v[0], r.a->v[0]);
+    less_fn = NULL;
     t.a->n = 0;
     drop(t);
     return r;
@@ -1241,6 +1438,606 @@ static V f_user(ARGS) { NOUSE; return vstr(auth_user); }
 static V f_args(ARGS) { NOUSE; return keep((V){ .t = V_ARR, .a = S->args }); }
 static V f_exit(ARGS) { NOUSE; S->ended = true; __builtin_longjmp(S->jb, 1); }
 
+/* mapy, pole a funkce */
+static Map *M(V *a, int k) { if (a[k].t != V_MAP) die("%d. parametr má být mapa, ne %s", k + 1, tname(a[k])); return a[k].m; }
+static V acopy(const Arr *l, int from, int count)
+{
+    V r = varr(count);
+    for (int i = 0; i < count; i++) apush(r.a, keep(l->v[from + i]));
+    return r;
+}
+static V f_keys(ARGS) { (void)n; return acopy(M(a, 0)->k, 0, a[0].m->k->n); }
+static V f_values(ARGS) { (void)n; return acopy(M(a, 0)->v, 0, a[0].m->v->n); }
+static V f_has(ARGS)
+{
+    if (a[0].t != V_MAP) { V r = f_find(a, n); return vint(r.i >= 0); }
+    V k = tostr(a[1], 0);
+    int i = mfind(a[0].m, k.s);
+    drop(k);
+    return vint(i >= 0);
+}
+static V f_del(ARGS)
+{
+    (void)n;
+    Map *m = M(a, 0);
+    V k = tostr(a[1], 0);
+    int i = mfind(m, k.s);
+    drop(k);
+    if (i < 0) return vint(0);
+    V x[2] = { { .t = V_ARR, .a = m->k }, vint(i) };
+    drop(f_pop(x, 2));
+    x[0].a = m->v;
+    drop(f_pop(x, 2));
+    return vint(1);
+}
+static V clone(V v, int level)
+{
+    if (level > 50) die("Příliš hluboko vnořená data");
+    if (v.t == V_ARR) {
+        V r = varr(v.a->n);
+        for (int i = 0; i < v.a->n; i++) apush(r.a, clone(v.a->v[i], level + 1));
+        return r;
+    }
+    if (v.t == V_MAP) {
+        V r = vmap();
+        for (int i = 0; i < v.m->k->n; i++) { apush(r.m->k, keep(v.m->k->v[i])); apush(r.m->v, clone(v.m->v->v[i], level + 1)); }
+        return r;
+    }
+    return keep(v);
+}
+static V f_clone(ARGS) { (void)n; return clone(a[0], 0); }
+static V f_range(ARGS)
+{
+    int from = I(a, 0), to = I(a, 1), st = n > 2 ? I(a, 2) : 1;
+    if (!st) die("Krok nesmí být 0");
+    V r = varr(4);
+    while (st > 0 ? from <= to : from >= to) {
+        if (r.a->n >= 400000) die("Pole je příliš dlouhé");
+        apush(r.a, vint(from));
+        int nx = (u32)from + (u32)st;
+        if (st > 0 ? nx < from : nx > from) break;
+        from = nx;
+    }
+    return r;
+}
+static V f_insert(ARGS)
+{
+    (void)n;
+    Arr *l = L(a, 0);
+    int i = I(a, 1) == l->n ? l->n : index_of(a[1], l->n);
+    apush(l, vnull());
+    memmove(l->v + i + 1, l->v + i, (l->n - i - 1) * sizeof(V));
+    l->v[i] = keep(a[2]);
+    return vint(l->n);
+}
+static V f_slice(ARGS)
+{
+    Arr *l = L(a, 0);
+    int from = I(a, 1);
+    if (from < 0) from += l->n;
+    from = clamp(from, 0, l->n);
+    return acopy(l, from, n > 2 ? clamp(I(a, 2), 0, l->n - from) : l->n - from);
+}
+static V f_sum(ARGS)
+{
+    (void)n;
+    u32 t = 0;
+    Arr *l = L(a, 0);
+    for (int i = 0; i < l->n; i++) { if (l->v[i].t != V_INT) die("sum: prvek %d je %s, ne číslo", i, tname(l->v[i])); t += l->v[i].i; }
+    return vint(t);
+}
+static V f_reverse(ARGS)
+{
+    (void)n;
+    V r;
+    if (a[0].t == V_STR) {
+        r = vstrn(a[0].s->d, a[0].s->len);
+        for (int i = 0; i < r.s->len; i++) r.s->d[i] = a[0].s->d[r.s->len - 1 - i];
+        return r;
+    }
+    r = acopy(L(a, 0), 0, a[0].a->n);
+    for (int i = 0, j = r.a->n - 1; i < j; i++, j--) { V x = r.a->v[i]; r.a->v[i] = r.a->v[j]; r.a->v[j] = x; }
+    return r;
+}
+static V f_shuffle(ARGS)
+{
+    (void)n;
+    V r = acopy(L(a, 0), 0, a[0].a->n);
+    for (int i = r.a->n - 1; i > 0; i--) {
+        V m = vint(i + 1);
+        int j = f_rnd(&m, 1).i;
+        V x = r.a->v[i]; r.a->v[i] = r.a->v[j]; r.a->v[j] = x;
+    }
+    return r;
+}
+static V f_call(ARGS)
+{
+    V p[MAXARGS];
+    T(a, 0);
+    for (int i = 1; i < n; i++) p[i - 1] = keep(a[i]);
+    return invoke(a[0].s->d, p, n - 1);
+}
+static V f_map(ARGS)
+{
+    (void)n;
+    Arr *l = L(a, 0);
+    Str *f = T(a, 1);
+    V r = varr(l->n);
+    for (int i = 0; i < l->n; i++) { V p = keep(l->v[i]); apush(r.a, invoke(f->d, &p, 1)); }
+    return r;
+}
+static V f_filter(ARGS)
+{
+    (void)n;
+    Arr *l = L(a, 0);
+    Str *f = T(a, 1);
+    V r = varr(4);
+    for (int i = 0; i < l->n; i++) {
+        V x = keep(l->v[i]), p = keep(x), ok = invoke(f->d, &p, 1);
+        if (truth(ok)) apush(r.a, x); else drop(x);
+        drop(ok);
+    }
+    return r;
+}
+static V f_reduce(ARGS)
+{
+    (void)n;
+    Arr *l = L(a, 0);
+    Str *f = T(a, 1);
+    V acc = keep(a[2]);
+    for (int i = 0; i < l->n; i++) { V p[2] = { acc, keep(l->v[i]) }; acc = invoke(f->d, p, 2); }
+    return acc;
+}
+static V f_error(ARGS) { (void)n; die("%s", T(a, 0)->d); }
+
+/* cisla */
+static V f_pow(ARGS)
+{
+    (void)n;
+    u32 r = 1, b = I(a, 0);
+    int e = I(a, 1);
+    if (e < 0) die("Mocnitel nesmí být záporný");
+    for (; e; e >>= 1, b *= b) if (e & 1) r *= b;
+    return vint(r);
+}
+static V f_sqrt(ARGS)
+{
+    (void)n;
+    int x = I(a, 0), r = 0;
+    if (x < 0) die("Odmocnina ze záporného čísla neexistuje");
+    for (int b = 1 << 15; b; b >>= 1) if ((r | b) <= 46340 && (r | b) * (r | b) <= x) r |= b;
+    return vint(r);
+}
+static V radix(u32 v, int bits)
+{
+    char b[33];
+    int k = 33;
+    do b[--k] = "0123456789ABCDEF"[v & ((1u << bits) - 1)]; while (v >>= bits);
+    return vstrn(b + k, 33 - k);
+}
+static V f_hex(ARGS) { (void)n; return radix(I(a, 0), 4); }
+static V f_bin(ARGS) { (void)n; return radix(I(a, 0), 1); }
+static V f_band(ARGS) { (void)n; return vint(I(a, 0) & I(a, 1)); }
+static V f_bor(ARGS) { (void)n; return vint(I(a, 0) | I(a, 1)); }
+static V f_bxor(ARGS) { (void)n; return vint(I(a, 0) ^ I(a, 1)); }
+static V f_shl(ARGS) { (void)n; int k = I(a, 1); return vint(k < 0 || k > 31 ? 0 : (u32)I(a, 0) << k); }
+static V f_shr(ARGS) { (void)n; int k = I(a, 1); return vint(k < 0 || k > 31 ? 0 : (u32)I(a, 0) >> k); }
+
+/* texty */
+static V f_starts(ARGS) { (void)n; Str *s = T(a, 0), *t = T(a, 1); return vint(t->len <= s->len && !memcmp(s->d, t->d, t->len)); }
+static V f_ends(ARGS) { (void)n; Str *s = T(a, 0), *t = T(a, 1); return vint(t->len <= s->len && !memcmp(s->d + s->len - t->len, t->d, t->len)); }
+static V f_count(ARGS)
+{
+    (void)n;
+    int c = 0;
+    if (a[0].t == V_ARR) { for (int i = 0; i < a[0].a->n; i++) c += equal(a[0].a->v[i], a[1]); return vint(c); }
+    Str *s = T(a, 0), *t = T(a, 1);
+    if (!t->len) die("Hledaný text nesmí být prázdný");
+    for (int i = 0; (i = sfind(s, t, i)) >= 0; i += t->len) c++;
+    return vint(c);
+}
+
+typedef struct { Str *s; int cap; } Buf;            /* rostouci text */
+static void bput(Buf *b, const char *p, int n)
+{
+    if (!b->s) { b->cap = 256; b->s = snew(b->cap); b->s->len = 0; }
+    if (b->s->len + n > b->cap) {
+        int len = b->s->len, c = b->cap;
+        while (c < len + n) c *= 2;
+        if (c > MAXSTR) c = len + n > MAXSTR ? len + n : MAXSTR;
+        Str *x = snew(c);
+        memcpy(x->d, b->s->d, len);
+        mfree(b->s);
+        b->s = x;
+        b->s->len = len;
+        b->cap = c;
+    }
+    memcpy(b->s->d + b->s->len, p, n);
+    b->s->len += n;
+    b->s->d[b->s->len] = 0;
+}
+static V bdone(Buf *b) { bput(b, "", 0); return (V){ .t = V_STR, .s = b->s }; }
+
+static V f_format(ARGS)                             /* {} hodnota, {8} a {-8} jako pad */
+{
+    Buf b = { 0 };
+    const char *p = T(a, 0)->d;
+    int k = 1;
+    while (*p) {
+        const char *q = p + 1;
+        bool neg = *q == '-';
+        if (neg) q++;
+        int w = 0;
+        while (isdig(*q) && w < 1000) w = w * 10 + *q++ - '0';
+        if (*p != '{' || *q != '}') { bput(&b, p++, 1); continue; }
+        if (k == n) die("format: hodnot je méně než značek {}");
+        V x[2] = { a[k++], vint(neg ? -w : w) }, s = f_pad(x, 2);
+        bput(&b, s.s->d, s.s->len);
+        drop(s);
+        p = q + 1;
+    }
+    if (k < n) die("format: hodnot je víc než značek {}");
+    return bdone(&b);
+}
+static V f_center(ARGS)
+{
+    (void)n;
+    V s = tostr(a[0], 0);
+    int w = clamp(I(a, 1), 0, 1000), left = (w - s.s->len) / 2;
+    if (w <= s.s->len) return s;
+    V r = { .t = V_STR };
+    r.s = snew(w);
+    memset(r.s->d, ' ', w);
+    memcpy(r.s->d + left, s.s->d, s.s->len);
+    drop(s);
+    return r;
+}
+static V f_lines(ARGS)                              /* radky souboru bez prazdneho za poslednim \n */
+{
+    V t = f_read(a, n), nl = vstr("\n"), x[2] = { t, nl }, r = f_split(x, 2);
+    if (r.a->n && !r.a->v[r.a->n - 1].s->len) drop(r.a->v[--r.a->n]);
+    drop(t);
+    drop(nl);
+    return r;
+}
+
+/* soubory a obrazovka */
+static V f_copy(ARGS) { (void)n; T(a, 1); check(fs_copy(T(a, 0)->d, a[1].s->d), a[0].s->d); return vnull(); }
+static V f_rename(ARGS) { (void)n; T(a, 1); check(fs_rename(T(a, 0)->d, a[1].s->d), a[0].s->d); return vnull(); }
+static V f_rmdir(ARGS) { (void)n; check(fs_rmdir(T(a, 0)->d), a[0].s->d); return vnull(); }
+static V f_fill(ARGS)
+{
+    (void)n;
+    int x = clamp(I(a, 0), 0, SCR_W), y = clamp(I(a, 1), 0, TERM_ROWS);
+    int w = clamp(I(a, 2), 0, SCR_W - x), h = clamp(I(a, 3), 0, TERM_ROWS - y);
+    if (T(a, 4)->len != 1) die("fill: poslední parametr má být jeden znak");
+    v_fill(x, TERM_TOP + y, w, h, a[4].s->d[0], ink);
+    return vnull();
+}
+static V f_progress(ARGS)
+{
+    (void)n;
+    int x = I(a, 0), y = I(a, 1), w = clamp(I(a, 2), 3, SCR_W), p = clamp(I(a, 3), 0, 100);
+    char b[8];
+    if (y < 0 || y >= TERM_ROWS) return vnull();
+    for (int i = 0; i < w; i++) if (x + i >= 0 && x + i < SCR_W) v_put(x + i, TERM_TOP + y, i < w * p / 100 ? 0xDB : 0xB0, ink, BL_NONE);
+    snprintf(b, sizeof b, " %3d %%", p);
+    if (x + w >= 0 && x + w + 6 <= SCR_W) v_text(x + w, TERM_TOP + y, b, ink, BL_NONE);
+    return vnull();
+}
+static V f_menu(ARGS)                               /* vraci index, Esc = -1 */
+{
+    (void)n;
+    Str *t = T(a, 0);
+    Arr *l = L(a, 1);
+    int w = t->len + 8, sel = 0, top = 0, k;
+    if (!l->n) die("menu: prázdná nabídka");
+    V items = varr(l->n);
+    for (int i = 0; i < l->n; i++) {
+        apush(items.a, tostr(l->v[i], 0));
+        if (items.a->v[i].s->len + 6 > w) w = items.a->v[i].s->len + 6;
+    }
+    w = clamp(w, 20, SCR_W - 10);
+    int rows = clamp(l->n, 1, SCR_H - 10), x = (SCR_W - w) / 2, y = (SCR_H - rows - 2) / 2;
+    ui_push();
+    v_cursor_show(false);
+    ui_window(x, y, w, rows + 2, 0x70, t->d, false);
+    do {
+        if (sel < top) top = sel;
+        if (sel >= top + rows) top = sel - rows + 1;
+        for (int i = 0; i < rows; i++) {
+            Str *s = items.a->v[top + i].s;
+            u8 c = top + i == sel ? 0x2F : 0x70;
+            v_fill(x + 1, y + 1 + i, w - 2, 1, ' ', c);
+            for (int j = 0; j < s->len && j < w - 6; j++) v_put(x + 3 + j, y + 1 + i, s->d[j], c, BL_NONE);
+        }
+        if (top) v_put(x + w - 2, y + 1, 0x18, 0x70, BL_NONE);
+        if (top + rows < l->n) v_put(x + w - 2, y + rows, 0x19, 0x70, BL_NONE);
+        k = getkey();
+        if (k == KEY_UP) sel = sel ? sel - 1 : l->n - 1;
+        else if (k == KEY_DOWN) sel = (sel + 1) % l->n;
+        else if (k == KEY_HOME) sel = 0;
+        else if (k == KEY_END) sel = l->n - 1;
+        else if (k == KEY_PGUP) sel = sel > rows ? sel - rows : 0;
+        else if (k == KEY_PGDN) sel = sel + rows < l->n ? sel + rows : l->n - 1;
+    } while (k != KEY_ENTER && k != KEY_ESC && !kbd_break);
+    ui_pop();
+    drop(items);
+    tick();
+    return vint(k == KEY_ENTER ? sel : -1);
+}
+
+static void mput(V m, const char *k, V v) { V s = vstr(k); mset(m.m, s.s, v); drop(s); }
+static V f_now(ARGS)
+{
+    NOUSE;
+    static const u8 shift[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    DateTime t;
+    rtc_read(&t);
+    int y = t.year - (t.mon < 3), wd = (y + y / 4 - y / 100 + y / 400 + shift[t.mon - 1] + t.day) % 7;
+    V r = vmap();
+    mput(r, "rok", vint(t.year)); mput(r, "mesic", vint(t.mon)); mput(r, "den", vint(t.day));
+    mput(r, "hodina", vint(t.hour)); mput(r, "minuta", vint(t.min)); mput(r, "sekunda", vint(t.sec));
+    mput(r, "tyden", vint(wd ? wd : 7));
+    return r;
+}
+
+/* ---- UTF-8 <-> CP852: svet venku mluvi UTF-8 ---- */
+static void put_uni(Buf *b, u32 u)
+{
+    char c = '?';
+    if (u < 128) c = u;
+    else if (u == 0x2013 || u == 0x2014) c = '-';
+    else if (u >= 0x2018 && u <= 0x201A) c = '\'';
+    else if (u >= 0x201C && u <= 0x201F) c = '"';
+    else if (u == 0x2026) { bput(b, "...", 3); return; }
+    else if (u == 0xFEFF) return;                   /* BOM */
+    else for (int i = 0; i < 128; i++) if (cp852[i] == u) c = 128 + i;
+    bput(b, &c, 1);
+}
+
+static int utf8_char(const u8 *p, int n, u32 *u)    /* delka znaku, 0 = neplatny */
+{
+    int k = p[0] < 0x80 ? 1 : p[0] >= 0xC2 && p[0] < 0xE0 ? 2 : p[0] >= 0xE0 && p[0] < 0xF0 ? 3 : p[0] >= 0xF0 && p[0] < 0xF5 ? 4 : 0;
+    if (!k || k > n) return 0;
+    *u = k == 1 ? p[0] : p[0] & (0x7F >> k);
+    for (int i = 1; i < k; i++) { if ((p[i] & 0xC0) != 0x80) return 0; *u = *u << 6 | (p[i] & 0x3F); }
+    return k;
+}
+
+static V from_utf8(const char *s, int n)            /* co neni UTF-8, zustane beze zmeny */
+{
+    const u8 *p = (const u8 *)s;
+    u32 u;
+    bool ascii = true;
+    for (int i = 0, k; i < n; i += k) {
+        if (!(k = utf8_char(p + i, n - i, &u))) return vstrn(s, n);
+        if (k > 1) ascii = false;
+    }
+    if (ascii) return vstrn(s, n);
+    Buf b = { 0 };
+    for (int i = 0; i < n;) { i += utf8_char(p + i, n - i, &u); put_uni(&b, u); }
+    return bdone(&b);
+}
+
+static V to_utf8(const Str *s)
+{
+    Buf b = { 0 };
+    for (int i = 0; i < s->len; i++) {
+        u8 c = s->d[i];
+        u32 u = c < 128 ? c : cp852[c - 128];
+        char o[3] = { u, 0, 0 };
+        int k = 1;
+        if (u >= 0x800) { o[0] = 0xE0 | u >> 12; o[1] = 0x80 | (u >> 6 & 63); o[2] = 0x80 | (u & 63); k = 3; }
+        else if (u >= 128) { o[0] = 0xC0 | u >> 6; o[1] = 0x80 | (u & 63); k = 2; }
+        bput(&b, o, k);
+    }
+    return bdone(&b);
+}
+
+/* ---- JSON ---- */
+static const char *js, *js_start;
+static void jerr(const char *what) __attribute__((noreturn));
+static void jerr(const char *what) { die("JSON: %s (znak %d)", what, js - js_start + 1); }
+static void jws(void) { while (*js == ' ' || *js == '\n' || *js == '\t' || *js == '\r') js++; }
+
+static int jhex(void)
+{
+    int v = 0;
+    for (int i = 0; i < 4; i++) { int h = hexval(*++js); if (h < 0) jerr("chybná sekvence \\u"); v = v * 16 + h; }
+    return v;
+}
+
+static V jstring(void)
+{
+    Buf b = { 0 };
+    for (js++; *js != '"'; js++) {
+        if (!*js) jerr("text není ukončen");
+        if (*js != '\\') { bput(&b, js, 1); continue; }
+        const char *esc = "\"\"\\\\//b\bf\fn\nr\rt\t";
+        char c = *++js;
+        if (c == 'u') {
+            u32 u = jhex();
+            if (u >= 0xD800 && u < 0xDC00 && js[1] == '\\' && js[2] == 'u') { js += 2; jhex(); }   /* emoji */
+            put_uni(&b, u);
+            continue;
+        }
+        while (*esc && *esc != c) esc += 2;
+        if (!*esc) jerr("neznámá sekvence v textu");
+        bput(&b, esc + 1, 1);
+    }
+    js++;
+    return bdone(&b);
+}
+
+static V jvalue(int level)
+{
+    V r;
+    if (level > 50) jerr("příliš hluboké vnoření");
+    jws();
+    if (*js == '"') return jstring();
+    if (*js == '[') {
+        r = varr(4);
+        for (js++, jws(); *js != ']';) {
+            apush(r.a, jvalue(level + 1));
+            jws();
+            if (*js == ',') { js++; jws(); if (*js == ']') jerr("čárka navíc"); }
+            else if (*js != ']') jerr("očekávám , nebo ]");
+        }
+        js++;
+        return r;
+    }
+    if (*js == '{') {
+        r = vmap();
+        for (js++, jws(); *js != '}';) {
+            if (*js != '"') jerr("očekávám klíč v uvozovkách");
+            V k = jstring();
+            jws();
+            if (*js++ != ':') { js--; jerr("chybí :"); }
+            mset(r.m, k.s, jvalue(level + 1));
+            drop(k);
+            jws();
+            if (*js == ',') { js++; jws(); if (*js == '}') jerr("čárka navíc"); }
+            else if (*js != '}') jerr("očekávám , nebo }");
+        }
+        js++;
+        return r;
+    }
+    if (!strncmp(js, "true", 4)) { js += 4; return vint(1); }
+    if (!strncmp(js, "false", 5)) { js += 5; return vint(0); }
+    if (!strncmp(js, "null", 4)) { js += 4; return vnull(); }
+    const char *s = js;
+    u32 v = 0;
+    bool whole = true;                              /* necele nebo prilis velke cislo zustane textem */
+    if (*js == '-') js++;
+    if (!isdig(*js)) jerr("neznámá hodnota");
+    for (; isdig(*js); js++) { if (v > 214748363) whole = false; v = v * 10 + *js - '0'; }
+    while (isdig(*js) || *js == '.' || *js == 'e' || *js == 'E' || *js == '+' || *js == '-') { whole = false; js++; }
+    return whole ? vint(*s == '-' ? 0u - v : v) : vstrn(s, js - s);
+}
+static V f_json_parse(ARGS)
+{
+    (void)n;
+    js = js_start = T(a, 0)->d;
+    V r = jvalue(0);
+    jws();
+    if (*js) jerr("text za koncem dat");
+    return r;
+}
+
+static void jquote(Buf *b, const Str *s)
+{
+    bput(b, "\"", 1);
+    for (int i = 0; i < s->len; i++) {
+        u8 c = s->d[i];
+        char x[8];
+        if (c == '"' || c == '\\') { x[0] = '\\'; x[1] = c; bput(b, x, 2); }
+        else if (c == '\n') bput(b, "\\n", 2);
+        else if (c == '\t') bput(b, "\\t", 2);
+        else if (c < 32) { snprintf(x, sizeof x, "\\u%04x", c); bput(b, x, 6); }
+        else bput(b, (char *)&c, 1);
+    }
+    bput(b, "\"", 1);
+}
+static void jout(Buf *b, V v, int level)
+{
+    if (level > 50) die("Příliš hluboko vnořená data");
+    if (v.t == V_STR) { jquote(b, v.s); return; }
+    if (v.t == V_ARR) {
+        bput(b, "[", 1);
+        for (int i = 0; i < v.a->n; i++) { if (i) bput(b, ",", 1); jout(b, v.a->v[i], level + 1); }
+        bput(b, "]", 1);
+    } else if (v.t == V_MAP) {
+        bput(b, "{", 1);
+        for (int i = 0; i < v.m->k->n; i++) {
+            if (i) bput(b, ",", 1);
+            jquote(b, v.m->k->v[i].s);
+            bput(b, ":", 1);
+            jout(b, v.m->v->v[i], level + 1);
+        }
+        bput(b, "}", 1);
+    } else { V s = tostr(v, 0); bput(b, s.s->d, s.s->len); drop(s); }
+}
+static V f_json_text(ARGS) { (void)n; Buf b = { 0 }; jout(&b, a[0], 0); return bdone(&b); }
+
+/* ---- sit ---- */
+static void net_fail(void) __attribute__((noreturn));
+static void net_fail(void) { if (kbd_break) stop(); die("%s", net_error); }
+
+static V f_urlenc(ARGS)
+{
+    (void)n;
+    V s = tostr(a[0], 0), u = to_utf8(s.s);
+    Buf b = { 0 };
+    for (int i = 0; i < u.s->len; i++) {
+        u8 c = u.s->d[i];
+        char x[4] = { c };
+        bool plain = isdig(c) || (toup(c) >= 'A' && toup(c) <= 'Z') || (c < 128 && strchr("-_.~", c));
+        if (!plain) snprintf(x, sizeof x, "%%%02X", c);
+        bput(&b, x, plain ? 1 : 3);
+    }
+    drop(s);
+    drop(u);
+    return bdone(&b);
+}
+static V f_ip(ARGS) { NOUSE; char b[16]; if (net_up(false)) net_fail(); return vstr(net_ipstr(net.ip, b)); }
+static V f_resolve(ARGS) { (void)n; char b[16]; u32 ip; if (net_resolve(T(a, 0)->d, &ip)) net_fail(); return vstr(net_ipstr(ip, b)); }
+static V f_ping(ARGS)                               /* ms, -1 = bez odpovedi */
+{
+    (void)n;
+    u32 ip, us;
+    int ttl;
+    if (net_resolve(T(a, 0)->d, &ip)) net_fail();
+    if (!net_ping(ip, &us, &ttl)) return vint(us / 1000);
+    if (kbd_break) stop();
+    return vint(-1);
+}
+
+typedef struct { HttpReq q; Str *s; } TextReq;
+static int text_sink(HttpReq *q, const u8 *d, int n)        /* tady se nesmi volat die() */
+{
+    Str *s = ((TextReq *)q)->s;
+    if (s->len + n > MAXSTR) { snprintf(net_error, sizeof net_error, "Odpověď je větší než 1 MB, použijte download"); return E_NET; }
+    memcpy(s->d + s->len, d, n);
+    s->len += n;
+    return 0;
+}
+static V http_text(const char *url, const Str *body, const char *type)
+{
+    TextReq t;
+    memset(&t, 0, sizeof t);
+    t.s = snew(MAXSTR);
+    t.s->len = 0;
+    t.q.url = url;
+    t.q.sink = text_sink;
+    if (body) { t.q.body = body->d; t.q.blen = body->len; t.q.type = type; }
+    int r = http_request(&t.q);
+    if (r < 0) { mfree(t.s); net_fail(); }
+    if (r >= 400) { mfree(t.s); die("Server vrátil chybu %d", r); }
+    V v = from_utf8(t.s->d, t.s->len);
+    mfree(t.s);
+    return v;
+}
+static V f_http_get(ARGS) { (void)n; return http_text(T(a, 0)->d, NULL, NULL); }
+static V f_http_post(ARGS)                          /* mapa a pole se poslou jako JSON */
+{
+    bool json = a[1].t == V_MAP || a[1].t == V_ARR;
+    const char *type = n > 2 ? T(a, 2)->d : json ? "application/json" : "application/x-www-form-urlencoded";
+    T(a, 0);
+    V s = json ? f_json_text(a + 1, 1) : tostr(a[1], 0), u = to_utf8(s.s), r = http_text(a[0].s->d, u.s, type);
+    drop(s);
+    drop(u);
+    return r;
+}
+static V f_download(ARGS)                           /* vraci pocet bajtu */
+{
+    (void)n;
+    T(a, 1);
+    int r = http_download(T(a, 0)->d, a[1].s->d, false, false);
+    if (r < 0) net_fail();
+    return vint(r);
+}
+
 static const BI builtins[] = {
     { "print", 0, MAXARGS, f_print }, { "out", 0, MAXARGS, f_out }, { "cls", 0, 0, f_cls }, { "at", 2, 2, f_at },
     { "color", 0, 1, f_color }, { "put", 3, 3, f_put }, { "box", 4, 5, f_box }, { "width", 0, 0, f_width },
@@ -1250,13 +2047,25 @@ static const BI builtins[] = {
     { "upper", 1, 1, f_upper }, { "lower", 1, 1, f_lower }, { "sub", 2, 3, f_sub }, { "find", 2, 3, f_find },
     { "replace", 3, 3, f_replace }, { "split", 2, 2, f_split }, { "join", 2, 2, f_join }, { "trim", 1, 1, f_trim },
     { "pad", 2, 2, f_pad }, { "repeat", 2, 2, f_repeat }, { "chr", 1, 1, f_chr }, { "asc", 1, 1, f_asc },
-    { "push", 2, MAXARGS, f_push }, { "pop", 1, 2, f_pop }, { "array", 1, 2, f_array }, { "sort", 1, 1, f_sort },
+    { "push", 2, MAXARGS, f_push }, { "pop", 1, 2, f_pop }, { "array", 1, 2, f_array }, { "sort", 1, 2, f_sort },
     { "abs", 1, 1, f_abs }, { "min", 1, MAXARGS, f_min }, { "max", 1, MAXARGS, f_max }, { "rnd", 1, 1, f_rnd },
     { "read", 1, 1, f_read }, { "write", 2, 2, f_write }, { "append", 2, 2, f_append }, { "exists", 1, 1, f_exists },
     { "isdir", 1, 1, f_isdir }, { "size", 1, 1, f_size }, { "remove", 1, 1, f_remove }, { "mkdir", 1, 1, f_mkdir },
     { "files", 0, 1, f_files }, { "cwd", 0, 0, f_cwd }, { "run", 1, 1, f_run }, { "output", 1, 1, f_output },
     { "date", 0, 0, f_date }, { "time", 0, 0, f_time }, { "ticks", 0, 0, f_ticks }, { "user", 0, 0, f_user },
     { "args", 0, 0, f_args }, { "exit", 0, 0, f_exit },
+    { "keys", 1, 1, f_keys }, { "values", 1, 1, f_values }, { "has", 2, 2, f_has }, { "del", 2, 2, f_del },
+    { "clone", 1, 1, f_clone }, { "range", 2, 3, f_range }, { "insert", 3, 3, f_insert }, { "slice", 2, 3, f_slice },
+    { "sum", 1, 1, f_sum }, { "reverse", 1, 1, f_reverse }, { "shuffle", 1, 1, f_shuffle }, { "call", 1, MAXARGS, f_call },
+    { "map", 2, 2, f_map }, { "filter", 2, 2, f_filter }, { "reduce", 3, 3, f_reduce }, { "error", 1, 1, f_error },
+    { "pow", 2, 2, f_pow }, { "sqrt", 1, 1, f_sqrt }, { "hex", 1, 1, f_hex }, { "bin", 1, 1, f_bin },
+    { "band", 2, 2, f_band }, { "bor", 2, 2, f_bor }, { "bxor", 2, 2, f_bxor }, { "shl", 2, 2, f_shl }, { "shr", 2, 2, f_shr },
+    { "starts", 2, 2, f_starts }, { "ends", 2, 2, f_ends }, { "count", 2, 2, f_count }, { "format", 1, MAXARGS, f_format },
+    { "center", 2, 2, f_center }, { "lines", 1, 1, f_lines }, { "copy", 2, 2, f_copy }, { "rename", 2, 2, f_rename },
+    { "rmdir", 1, 1, f_rmdir }, { "fill", 5, 5, f_fill }, { "menu", 2, 2, f_menu }, { "progress", 4, 4, f_progress },
+    { "now", 0, 0, f_now }, { "json_parse", 1, 1, f_json_parse }, { "json_text", 1, 1, f_json_text }, { "urlenc", 1, 1, f_urlenc },
+    { "ip", 0, 0, f_ip }, { "resolve", 1, 1, f_resolve }, { "ping", 1, 1, f_ping }, { "http_get", 1, 1, f_http_get },
+    { "http_post", 2, 3, f_http_post }, { "download", 2, 2, f_download },
 };
 static int nbuiltins(void) { return sizeof builtins / sizeof *builtins; }
 
@@ -1298,6 +2107,7 @@ int script_run(const char *path, int argc, char **argv)
     st.up = S;
     if (!seed) { DateTime t; rtc_read(&t); seed = (ticks * 2654435761u ^ (t.sec << 16 | t.min << 8 | t.hour)) | 1; }
     script_error_line = 0;
+    script_stopped = false;
     ink = term_base;
     S = &st;
     v_cursor_show(false);

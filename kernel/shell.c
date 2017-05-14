@@ -300,7 +300,7 @@ static void copy_con(const char *to)
     int n = 0;
     kprintf("Pište text. Ctrl+Z nebo F6 = uložit, Ctrl+C = zrušit.\n");
     for (;;) {
-        int r = readline(line, LINE, false);
+        int r = readline(line, LINE, RL_INPUT);
         if (r == 0) { kprintf("Zrušeno\n"); return; }
         int len = strlen(line);
         if (n + len + 2 > CAPMAX) break;
@@ -577,6 +577,131 @@ static void c_keyb(Args *a)
     kprintf("Klávesnice: %s (přepíná i F12)\n", kbd_cz ? "CZ" : "US");
 }
 
+/* ---- sit ---- */
+static void net_fail(void) { kerr("Chyba: %s\n", net_error); }
+
+static void c_net(Args *a)
+{
+    char b[16], n[16];
+    if (!net_present()) { net_up(false); net_fail(); return; }
+    int r = net_up(sw(a, 'R'));
+    kprintf(" Karta:    Intel e1000, %02X:%02X:%02X:%02X:%02X:%02X\n Kabel:    %s\n", net.mac[0], net.mac[1], net.mac[2],
+            net.mac[3], net.mac[4], net.mac[5], net_link() ? "připojen" : "odpojen");
+    if (r) { net_fail(); return; }
+    kprintf(" Adresa:   %s\n", net_ipstr(net.ip, b));
+    kprintf(" Maska:    %s\n", net_ipstr(net.mask, b));
+    kprintf(" Brána:    %s\n", net_ipstr(net.gw, b));
+    kprintf(" DNS:      %s\n", net_ipstr(net.dns, b));
+    kprintf(" Přijato:  %s KB\n", fmt_num(net.rx / 1024, n));
+    kprintf(" Odesláno: %s KB\n", fmt_num(net.tx / 1024, n));
+}
+
+static void c_nslookup(Args *a)
+{
+    char b[16];
+    u32 ip;
+    if (!need(a, 2)) return;
+    if (net_resolve(a->argv[1], &ip)) { net_fail(); return; }
+    kprintf("%s má adresu %s\n", a->argv[1], net_ipstr(ip, b));
+}
+
+static char *ms_text(u32 us, char *b)
+{
+    if (us < 1000) strlcpy(b, "<1 ms", 16); else snprintf(b, 16, "%u ms", (us + 500) / 1000);
+    return b;
+}
+
+static void c_ping(Args *a)
+{
+    char b[16], t[16], t2[16], t3[16];
+    u32 ip, us, lo = 0xFFFFFFFF, hi = 0, sum = 0;
+    int count = 4, ok = 0, sent = 0, ttl;
+    if (!need(a, 2)) return;
+    if (a->argc > 2) { const char *s = a->argv[2]; count = parse_int(&s); if (count < 1 || *s) { kerr("Počet musí být kladné číslo\n"); return; } }
+    if (net_resolve(a->argv[1], &ip) || net_up(false)) { net_fail(); return; }
+    kprintf("\nPříkaz PING na %s [%s] - 32 bajtů dat:\n", a->argv[1], net_ipstr(ip, b));
+    while (sent < count && !kbd_break) {
+        u32 start = ticks;
+        sent++;
+        if (net_ping(ip, &us, &ttl)) { if (kbd_break) break; kprintf("%s.\n", net_error); }
+        else {
+            kprintf("Odpověď od %s: bajty=32 čas=%s TTL=%d\n", b, ms_text(us, t), ttl);
+            ok++;
+            sum += us;
+            if (us < lo) lo = us;
+            if (us > hi) hi = us;
+        }
+        while (sent < count && ticks - start < 100 && !kbd_break) { ui_idle(); cpu_idle(); }
+    }
+    kprintf("\nOdesláno: %d, přijato: %d, ztraceno: %d\n", sent, ok, sent - ok);
+    if (ok) kprintf("Nejkratší: %s, nejdelší: %s, průměr: %s\n", ms_text(lo, t), ms_text(hi, t2), ms_text(sum / ok, t3));
+}
+
+/* jmeno 8.3 z posledni casti adresy */
+static void name_from_url(const char *url, char *out)
+{
+    const char *p = strchr(url, ':'), *s;
+    int n = 0, e = 0;
+    p = p && p[1] == '/' ? p + 3 : url;
+    s = strchr(p, '/');
+    for (p = s ? s + 1 : ""; *p && *p != '?' && *p != '#'; p++) if (*p == '/') s = p;
+    const char *dot = NULL;
+    if (s) for (s++; s < p; s++) {
+        if (*s == '.') { dot = s; e = 0; continue; }
+        if (!isdig(*s) && !(toup(*s) >= 'A' && toup(*s) <= 'Z') && *s != '_' && *s != '-') continue;
+        if (!dot) { if (n < 8) out[n++] = toup(*s); }
+        else e++;
+    }
+    if (!n) { strlcpy(out, "INDEX.HTM", 13); return; }
+    if (dot && e) {
+        out[n++] = '.';
+        for (dot++, e = 0; *dot && *dot != '?' && *dot != '#' && e < 3; dot++)
+            if (isdig(*dot) || (toup(*dot) >= 'A' && toup(*dot) <= 'Z')) { out[n++] = toup(*dot); e++; }
+    }
+    out[n] = 0;
+}
+
+static int show_sink(HttpReq *q, const u8 *b, int n)
+{
+    (void)q;
+    for (int i = 0; i < n && !kbd_break; i++) term_putc(b[i]);
+    return kbd_break ? E_NET : 0;
+}
+
+static void c_get(Args *a)
+{
+    char name[16], num[16];
+    Ent e;
+    if (!need(a, 2)) return;
+    if (sw(a, 'S')) {                               /* jen vypsat */
+        HttpReq q = { .url = a->argv[1], .insecure = sw(a, 'K'), .sink = show_sink };
+        int r = http_request(&q);
+        if (term_x) term_putc('\n');
+        if (r < 0) net_fail(); else if (r >= 400) kerr("Server vrátil chybu %d\n", r);
+        return;
+    }
+    name_from_url(a->argv[1], name);
+    const char *to = a->argc > 2 ? a->argv[2] : name;
+    char path[PATHMAX];
+    strlcpy(path, to, sizeof path);
+    if (fs_stat(to, &e) == E_OK) {
+        if (e.attr & A_DIR) { path_join(path, to, name); if (fs_stat(path, &e)) e.attr = A_DIR; }
+        if (!(e.attr & A_DIR) && !sw(a, 'Y')) {
+            char q[PATHMAX + 40];
+            snprintf(q, sizeof q, "Přepsat %s (A/N)", path);
+            if (ask(q, "AN") != 'A') return;
+        }
+    }
+    if (sw(a, 'K')) kerr("Pozor: totožnost serveru se neověřuje.\n");
+    u32 t = ticks;
+    int r = http_download(a->argv[1], path, sw(a, 'K'), true);
+    if (r < 0) { net_fail(); return; }
+    t = ticks - t;
+    kprintf("Uloženo do %s: %s bajtů", path, fmt_num(r, num));
+    if (r > 100000 && t) kprintf(" (%s KB/s)", fmt_num(r / 1024 * 100 / t, num));
+    kprintf("\n");
+}
+
 static void c_reboot(Args *a) { (void)a; log_event("INFO", "restart systému"); reboot(); }
 static void c_exit(Args *a) { (void)a; log_event("INFO", "vypnutí systému"); poweroff(); }
 static void c_sysmon(Args *a) { (void)a; sysmon_run(); }
@@ -650,19 +775,15 @@ static void c_run(Args *a)
         return;
     }
     term_puts("KalashScript - skripty s příponou .KS. V editoru: F9 spustí, F6 otevře návod s příklady.\n\n"
-        " x = 5   s = \"text\"   p = [1, 2, 3]   p[0] = 9      # poznámka\n"
+        " x = 5   s = \"text\"   p = [1, 2, 3]   m = {jmeno: \"Eva\", vek: 30}      # poznámka\n"
+        " p[0] = 9    m.vek += 1    m[\"klic\"] = 2    vysledek = x > 3 ? \"ano\" : \"ne\"\n"
         " if x > 3 { ... } else if x == 1 { ... } else { ... }\n"
         " while x < 9 { x += 1 }    break  continue\n"
         " for i = 1 to 10 step 2 { ... }     for v in p { ... }\n"
         " func soucet(a, b) { return a + b }\n"
-        " Operátory: + - * / %  == != < <= > >=  and or not.  '...' = text bez \\ sekvencí\n\n"
-        "Obrazovka: print out cls at put color box width height cursor msg ask\n"
-        "Vstup:     input key keyhit sleep args\n"
-        "Texty:     len str int upper lower sub find replace split join trim pad repeat chr asc\n"
-        "Pole:      push pop sort array\n"
-        "Čísla:     abs min max rnd\n"
-        "Soubory:   read write append exists isdir size remove mkdir files cwd\n"
-        "Systém:    run output date time ticks user type exit\n");
+        " try { ... } catch chyba { print(chyba) }\n"
+        " Operátory: + - * / %  == != < <= > >=  and or not.  '...' = text bez \\ sekvencí\n\n");
+    script_list();
 }
 
 static void c_help(Args *a)
@@ -679,12 +800,14 @@ static void c_help(Args *a)
     }
     int n = 0;
     while (cmds[n].name) n++;
-    for (int r = 0, half = (n + 1) / 2; r < half; r++) {
+    int cols = SCR_W >= 120 ? 3 : 2;                /* na male obrazovce po strankach */
+    if (cols == 2) term_paging(true);
+    for (int r = 0, half = (n + cols - 1) / cols; r < half; r++) {
         for (int i = r; i < n; i += half) {
             term_color((term_base & 0xF0) | 0x0E);
-            kprintf(" %-8s", cmds[i].name);
+            kprintf(" %-9s", cmds[i].name);
             term_color(term_base);
-            kprintf(i < half ? "%-30s" : "%s", cmds[i].desc);
+            kprintf(i + half < n ? "%-30s" : "%s", cmds[i].desc);
         }
         kprintf("\n");
     }
@@ -707,6 +830,7 @@ const Cmd cmds[] = {
     { "EDIT", "", "EDIT [soubor] [/R jen pro čtení]", "Textový editor", c_edit },
     { "EXIT", "SHUTDOWN", "EXIT", "Vypne počítač", c_exit },
     { "FIND", "", "FIND \"text\" soubor|maska [/C rozlišovat velikost]", "Hledá text v souborech", c_find },
+    { "GET", "WGET", "GET adresa [soubor] [/S jen vypsat] [/Y přepsat] [/K neověřovat certifikát]", "Stáhne z http/https", c_get },
     { "HELP", "?", "HELP [příkaz]", "Nápověda", c_help },
     { "KC", "FM", "KC", "Kalash Commander", c_kc },
     { "KEYB", "", "KEYB [CZ|US]", "Rozložení klávesnice", c_keyb },
@@ -716,8 +840,11 @@ const Cmd cmds[] = {
     { "MEM", "", "MEM", "Informace o paměti", c_mem },
     { "MORE", "", "MORE soubor    příkaz | MORE", "Výpis po stránkách", c_more },
     { "MOVE", "", "MOVE zdroj cíl [/Y]", "Přesune soubory", c_move },
+    { "NET", "IPCONFIG", "NET [/R obnovit adresu]", "Stav sítě", c_net },
+    { "NSLOOKUP", "", "NSLOOKUP server", "Zjistí adresu serveru", c_nslookup },
     { "PASSWD", "", "PASSWD [jméno]", "Změna hesla", c_passwd },
     { "PAUSE", "", "PAUSE", "Čeká na klávesu", c_pause },
+    { "PING", "", "PING server [počet]", "Ověří spojení se serverem", c_ping },
     { "RD", "RMDIR", "RD adresář [/S i s obsahem]", "Smaže prázdný adresář", c_rd },
     { "REBOOT", "", "REBOOT   nebo Ctrl+Alt+Del", "Restartuje počítač", c_reboot },
     { "REM", "", "REM poznámka", "Poznámka v dávce", c_rem },
@@ -925,6 +1052,30 @@ bool is_runnable(const char *name)
     return (n > 3 && !stricmp(name + n - 3, ".KS")) || (n > 4 && !stricmp(name + n - 4, ".BAT"));
 }
 
+/* bezpecne provede radek: uklidi preruseni a strankovani */
+static void run_clean(char *line)
+{
+    kbd_break = false;
+    exec(line);
+    term_paging(false);
+    if (kbd_break) kbd_flush();
+    kbd_break = false;
+    term_color(term_base);
+}
+
+void shell_run_here(const char *path)
+{
+    char line[PATHMAX + 4], rel[PATHMAX * 2];
+    fs_relpath(path, rel, sizeof rel);
+    shell_prompt();
+    kprintf("%s\n", rel);
+    snprintf(line, sizeof line, "C:%s", path);
+    run_clean(line);
+    if (term_x) term_putc('\n');
+}
+
+void shell_exec_line(char *line) { run_clean(line); }
+
 void shell_run_file(const char *path)
 {
     static Screen saved;
@@ -932,18 +1083,17 @@ void shell_run_file(const char *path)
     char line[PATHMAX + 4];
     if (active) { ui_msg("Spustit", "Jiný skript už běží.", true); return; }
     active = true;
-    int x = term_x, y = term_y;
+    int x = term_x, y = term_y, top = term_top, bot = term_bot;
+    void (*hook)(bool) = key_wait_hook;
+    key_wait_hook = NULL;
     v_save(&saved);
     ui_scroll_clear();
+    term_window(1, SCR_H - 2);
     term_clear();
     snprintf(line, sizeof line, "C:%s", path);
     ui_title(line, " \x10 BĚŽÍ ");
     ui_footer("Ctrl+C Přerušit", "PRACUJI", 0x4F);
-    kbd_break = false;
-    exec(line);
-    term_paging(false);
-    if (kbd_break) kbd_flush();
-    kbd_break = false;
+    run_clean(line);
     if (term_x) term_putc('\n');
     v_text(1, term_y, "\x10 Hotovo, stiskněte libovolnou klávesu \x11", (term_base & 0xF0) | 0x0E, BL_HIDE);
     ui_title(line, NULL);
@@ -951,8 +1101,10 @@ void shell_run_file(const char *path)
     v_cursor_show(false);
     getkey();
     kbd_break = false;
+    term_window(top, bot);
     term_x = x;
     term_y = y;
+    key_wait_hook = hook;
     v_restore(&saved);
     active = false;
 }
@@ -1000,11 +1152,11 @@ static bool complete(LineEd *l, bool restart)
     return true;
 }
 
-/* 0 = Ctrl+C, 1 = Enter, 2 = Ctrl+Z (jen mimo shell) */
-int readline(char *buf, int max, bool shell)
+int readline(char *buf, int max, int mode)
 {
     LineEd l;
     int hp = hist_n, ret = -1;
+    bool shell = mode != RL_INPUT;
     bool tab = false;
     if (term_x > SCR_W - 24) term_putc('\n');
     int x = term_x, w = SCR_W - x;
@@ -1019,6 +1171,8 @@ int readline(char *buf, int max, bool shell)
         tab = false;
         if (k == KEY_ENTER) ret = 1;
         else if (k == CTRL('C')) ret = 0;
+        else if (mode == RL_PANE && k == KEY_F7) { le_set(&l, ""); ret = 4; }
+        else if (mode == RL_PANE && k == KEY_ESC && !l.len) ret = 3;
         else if (k == KEY_ESC) le_set(&l, "");
         else if (!shell) { if (k == CTRL('Z') || k == KEY_F6) ret = 2; else le_key(&l, k); }
         else if (k == KEY_UP) { if (hp > 0 && hp > hist_n - HIST) le_set(&l, hist[--hp % HIST]); }
@@ -1026,18 +1180,28 @@ int readline(char *buf, int max, bool shell)
         else if (k == KEY_F3) { if (hist_n) le_set(&l, hist[(hist_n - 1) % HIST]); }
         else if (k == KEY_F1) { le_set(&l, "HELP"); ret = 1; }
         else if (k == KEY_F2) { le_set(&l, "KC"); ret = 1; }
-        else if (k == KEY_F4) { le_set(&l, "EDIT"); ret = 1; }
+        else if (k == KEY_F4 && mode == RL_SHELL) { le_set(&l, "EDIT"); ret = 1; }
         else if (k == KEY_F5) { le_set(&l, "SYSMON"); ret = 1; }
         else le_key(&l, k);
     }
     v_fill(x, term_y, w, 1, ' ', term_base);
     term_puts(buf);
+    if (ret > 2) { v_cursor_show(false); return ret; }
     if (ret != 1) term_puts(ret ? "^Z" : "^C");
     term_putc('\n');
     v_cursor(term_x, term_y);
     if (shell && ret == 1 && buf[0] && (!hist_n || strcmp(hist[(hist_n - 1) % HIST], buf)))
         strlcpy(hist[hist_n++ % HIST], buf, LINE);
     return ret;
+}
+
+void shell_prompt(void)
+{
+    if (term_x) term_putc('\n');
+    term_color((term_base & 0xF0) | 0x0B);
+    if ((term_base >> 4) == 0x0B || (term_base >> 4) == 3) term_color(term_base);
+    kprintf("C:%s>", fs_cwd);
+    term_color(term_base);
 }
 
 static void screen_setup(void)
@@ -1062,12 +1226,8 @@ void shell_run(void)
         kbd_break = false;
         term_color(term_base);
         screen_setup();
-        if (term_x) term_putc('\n');
-        term_color((term_base & 0xF0) | 0x0B);
-        if ((term_base >> 4) == 0x0B || (term_base >> 4) == 3) term_color(term_base);
-        kprintf("C:%s>", fs_cwd);
-        term_color(term_base);
-        if (readline(line, LINE, true) != 1) continue;
+        shell_prompt();
+        if (readline(line, LINE, RL_SHELL) != 1) continue;
         kbd_break = false;
         ui_status("PRACUJI", 0x4F);
         exec(line);

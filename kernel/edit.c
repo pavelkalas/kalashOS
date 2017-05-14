@@ -2,12 +2,13 @@
 #include "kernel.h"
 
 #define TMAX (512 * 1024)
-#define ROWS (SCR_H - 3)                            /* text od radku 1, predposledni = stav */
+#define ROWS (SCR_H - 3 - th)                       /* text od radku 1, predposledni = stav */
 #define STAT (SCR_H - 2)
 #define T_ATTR 0x17
 #define S_ATTR 0x30
 
 static char tb[TMAX + 1], clip[TMAX], io[2 * TMAX];
+static int  th;                                     /* vyska terminalu dole vcetne nadpisu, 0 = zavreny */
 static int  tlen, cur, anchor, top_line, left, want, cliplen;
 static bool dirty, ovr, ro, crlf, hl_on;
 static char fname[PATHMAX], needle[40];
@@ -44,19 +45,11 @@ static bool selection(int *a, int *b)
     return true;
 }
 
-/* nahore uprostred klouze cela cesta */
-static void draw_path(void)
+static void title(void)                             /* nahore uprostred klouze cela cesta */
 {
     char p[PATHMAX + 2];
-    int w = SCR_W > 108 ? 50 : SCR_W - 58;          /* aby nezasahla do znacky a hodin */
     snprintf(p, sizeof p, fname[0] ? "C:%s" : "(nový soubor)", fname);
-    ui_slide(SC_PATH, (SCR_W - w) / 2, 0, w, p, 0x1F);
-}
-
-static void title(void)
-{
-    ui_title(" ", dirty ? " \x07 NEULOŽENO " : NULL);
-    draw_path();
+    ui_title(p, dirty ? " \x07 NEULOŽENO " : NULL);
 }
 
 static void touch(void)
@@ -121,7 +114,7 @@ static void draw(void)
         if (p >= tlen) past = true;
         p++;
     }
-    if (docs) doc_draw(width(), SCR_W - width(), doc_focus, hl_on);
+    if (docs) doc_draw(width(), SCR_W - width(), ROWS, doc_focus, hl_on);
     char s[MAX_W], num[16];
     v_fill(0, STAT, SCR_W, 1, ' ', S_ATTR);
     if (fname[0]) {                                 /* vlevo relativni cesta; dlouhe zustane konec */
@@ -195,7 +188,9 @@ static void help(void)
         "Ctrl+Y          smazat řádek       Ins  vkládání/přepis\n"
         "Ctrl+Home/End   začátek/konec      Ctrl+\x1b/\x1a  po slovech\n"
         "F6              návod a příklady vedle textu\n"
-        "F9              uložit a spustit skript (.KS, .BAT)\n"
+        "F7              terminál dole (Esc zpět, F7 zavřít)\n"
+        "F9              uložit a spustit skript v terminálu dole\n"
+        "Shift+F9        spustit na celé obrazovce\n"
         "F12             klávesnice CZ/US   Esc, F10  konec", false);
 }
 
@@ -243,9 +238,80 @@ static void footer(void)
         ui_footer("\x18\x19 Výběr|\x1b\x1a Skupina|Enter Vložit příklad|Tab Do editoru|F6 Zavřít", "NÁVOD", 0x2F);
         return;
     }
-    ui_footer(ro ? "F1 Pomoc|F3 Hledat|F4 Další|F6 Návod|F10 Konec"
-                 : "F1 Pomoc|F2 Uložit|F3 Hledat|F4 Další|F5 Jako|F6 Návod|F9 Spusť|F10 Konec",
+    ui_footer(ro ? "F1 Pomoc|F3 Hledat|F4 Další|F6 Návod|F7 Term.|F10 Konec"
+                 : SCR_W < 100 ? "F1 Pomoc|F2 Uložit|F3 Hledat|F6 Návod|F7 Term.|F9 Spusť|F10 Konec"
+                 : "F1 Pomoc|F2 Uložit|F3 Hledat|F4 Další|F5 Uložit jako|F6 Návod|F7 Terminál|F9 Spustit|F10 Konec",
               ro ? "PROHLÍŽENÍ" : "EDITOR", 0x2F);
+}
+
+/* ---- terminal pod textem ---- */
+static int pane_x, pane_y;                          /* kurzor terminalu, kdyz v nem zrovna nejsme */
+enum { P_IDLE, P_RUN, P_WAIT, P_SHELL };
+
+static void pane_title(int state)
+{
+    int y = 1 + ROWS;
+    u8 a = state == P_IDLE ? 0x70 : state == P_RUN ? 0x4F : 0x2F;
+    v_fill(0, y, SCR_W, 1, ' ', a);
+    int x = v_text(2, y, "TERMINÁL", a, BL_NONE) + 3;
+    if (state == P_RUN) v_text(x, y, "\x10 skript běží, Ctrl+C ho přeruší", a, BL_NONE);
+    else if (state == P_WAIT) v_text(v_text(x, y, "\x10\x10 ", a, BL_HIDE), y, "čeká na vstup, pište", a, BL_NONE);
+    else if (state == P_SHELL) v_text(x, y, "Esc = do editoru, F7 = zavřít", a, BL_NONE);
+    else v_text(x, y, "F7 = psát příkazy, F9 = spustit", a, BL_NONE);
+}
+
+static void pane_wait(bool waiting) { pane_title(waiting ? P_WAIT : P_RUN); }
+
+static void pane_open(void)
+{
+    if (th) return;
+    th = SCR_H / 3;
+    pane_x = 0;
+    pane_y = 2 + ROWS;
+    v_fill(0, pane_y, SCR_W, th - 1, ' ', term_base);
+    pane_title(P_IDLE);
+}
+
+/* F9: skript v terminalu; F7: rucni prikazy. Vrati true, kdyz se ma terminal zavrit. */
+static bool pane_use(bool run)
+{
+    int x = term_x, y = term_y, top = term_top, bot = term_bot;
+    bool close = false;
+    pane_open();
+    draw();
+    term_window(2 + ROWS, SCR_H - 3);
+    term_x = pane_x;
+    term_y = pane_y;
+    v_cursor_block(false);
+    if (run) {
+        ui_status("PRACUJI", 0x4F);
+        pane_title(P_RUN);
+        key_wait_hook = pane_wait;                  /* input() a key() = klavesnice patri terminalu */
+        shell_run_here(fname);
+        key_wait_hook = NULL;
+    } else for (;;) {
+        char line[200];
+        ui_footer("Esc Do editoru|F7 Zavřít terminál|Tab Doplnit|\x18\x19 Historie", "TERMINÁL", 0x2F);
+        pane_title(P_SHELL);
+        shell_prompt();
+        int r = readline(line, sizeof line, RL_PANE);
+        if (r >= 3) { close = r == 4; break; }
+        if (r != 1) continue;
+        ui_status("PRACUJI", 0x4F);
+        pane_title(P_RUN);
+        key_wait_hook = pane_wait;
+        shell_exec_line(line);
+        key_wait_hook = NULL;
+        title();
+    }
+    if (term_x) term_putc('\n');
+    pane_x = term_x;
+    pane_y = term_y;
+    term_window(top, bot);
+    term_x = x;
+    term_y = y;
+    pane_title(P_IDLE);
+    return close;
 }
 
 /* F6: otevrit navod u slova pod kurzorem */
@@ -318,6 +384,7 @@ void edit_run(const char *path, bool readonly)
     cur = top_line = left = want = 0;
     anchor = -1;
     dirty = ovr = docs = doc_focus = false;
+    th = 0;
     if (!load(path)) goto out;
     hl_on = strlen(fname) > 3 && !strcmp(fname + strlen(fname) - 3, ".KS");
     title();
@@ -327,9 +394,15 @@ void edit_run(const char *path, bool readonly)
         int a, b;
         draw();
         int k = getkey();
-        if (doc_focus && k != KEY_F9 && k != KEY_F2 && k != KEY_F1 && k != KEY_F10) { docs_key(k); continue; }
+        if (doc_focus && k != KEY_F9 && k != KEY_F7 && k != KEY_F2 && k != KEY_F1 && k != KEY_F10) { docs_key(k); continue; }
         if (navigate(k)) continue;
         if (k == KEY_F6) { docs_open(); continue; }
+        if (k == KEY_F7) {
+            if (pane_use(false)) { th = 0; ui_scroll_clear(); }
+            title();
+            footer();
+            continue;
+        }
         if (k == KEY_ESC || k == KEY_F10 || k == CTRL('Q')) {
             if (!dirty) break;
             int r = ui_ask("Neuložené změny", "Soubor byl změněn. Uložit před ukončením?", "Ano|Ne|Zpět", true);
@@ -351,12 +424,13 @@ void edit_run(const char *path, bool readonly)
         if (ro) continue;
         if (k == KEY_F2 || k == CTRL('S')) { save(false); continue; }
         if (k == KEY_F5) { save(true); continue; }
-        if (k == KEY_F9) {
+        if (k == KEY_F9 || k == (KEY_F9 | K_SHIFT)) {
+            bool full = k != KEY_F9;
             if (!is_runnable(fname)) { ui_msg("Spustit", "Spustit lze jen soubory .KS a .BAT.", true); continue; }
             if (dirty && !save(false)) continue;
             script_error_line = 0;
-            shell_run_file(fname);
-            if (script_error_line) {                /* skocit na chybu */
+            if (full) shell_run_file(fname); else pane_use(true);
+            if (script_error_line && !script_stopped) {     /* skocit na chybu */
                 cur = 0;
                 for (int n = script_error_line; n > 1; n--) cur = eol(cur) < tlen ? eol(cur) + 1 : tlen;
                 anchor = -1;
