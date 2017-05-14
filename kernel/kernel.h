@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "3.3"
+#define OS_VER  "3.4"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -143,6 +143,7 @@ void kbd_irq(void);
 int  getkey(void);
 extern void (*key_wait_hook)(bool waiting);     /* program ceka na klavesnici */
 bool kbd_hit(void);
+bool kbd_down(int k);                    /* je klavesa prave ted drzena? KEY_*, znak, nebo K_SHIFT, K_CTRL, K_ALT */
 u8   kbd_other(u8 c);
 void kbd_flush(void);
 

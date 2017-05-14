@@ -1086,9 +1086,9 @@ static V f_input(ARGS)
     return vstr(b);
 }
 
+static const char *const nav[] = { "UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PGUP", "PGDN", "INS", "DEL" };
 static V keyname(int k)
 {
-    static const char *const nav[] = { "UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PGUP", "PGDN", "INS", "DEL" };
     char b[8];
     k &= ~(K_SHIFT | K_CTRL);
     if (k >= KEY_UP && k <= KEY_DEL) return vstr(nav[k - KEY_UP]);
@@ -1101,6 +1101,23 @@ static V keyname(int k)
     return vstrn(b, 1);
 }
 static V f_key(ARGS) { NOUSE; int k = getkey(); tick(); return keyname(k); }
+static V f_keydown(ARGS)                            /* drzi se klavesa? jmena jako u key(), navic SHIFT, CTRL, ALT */
+{
+    static const struct { const char *name; int k; } t[] = {
+        { "ENTER", KEY_ENTER }, { "ESC", KEY_ESC }, { "TAB", KEY_TAB }, { "BACKSPACE", KEY_BS },
+        { "SHIFT", K_SHIFT }, { "CTRL", K_CTRL }, { "ALT", K_ALT } };
+    (void)n;
+    const char *s = T(a, 0)->d;
+    if (s[0] && !s[1]) return vint(kbd_down((u8)s[0]));
+    for (int i = 0; i <= KEY_DEL - KEY_UP; i++) if (!strcmp(s, nav[i])) return vint(kbd_down(KEY_UP + i));
+    for (u32 i = 0; i < sizeof t / sizeof *t; i++) if (!strcmp(s, t[i].name)) return vint(kbd_down(t[i].k));
+    char b[8];
+    for (int i = 0; i < 12; i++) {
+        snprintf(b, sizeof b, "F%d", i + 1);
+        if (!strcmp(s, b)) return vint(kbd_down(KEY_F1 + i));
+    }
+    die("Neznámá klávesa %s", s);
+}
 static V f_keyhit(ARGS) { NOUSE; return kbd_hit() ? keyname(getkey()) : vstr(""); }
 
 static V f_sleep(ARGS)
@@ -1994,7 +2011,7 @@ static const BI builtins[] = {
     { "print", 0, MAXARGS, f_print }, { "out", 0, MAXARGS, f_out }, { "cls", 0, 0, f_cls }, { "at", 2, 2, f_at },
     { "color", 0, 1, f_color }, { "put", 3, 3, f_put }, { "frame", 1, 1, f_frame }, { "box", 4, 5, f_box }, { "width", 0, 0, f_width },
     { "height", 0, 0, f_height }, { "cursor", 1, 1, f_cursor }, { "input", 0, 1, f_input }, { "key", 0, 0, f_key },
-    { "keyhit", 0, 0, f_keyhit }, { "sleep", 1, 1, f_sleep }, { "msg", 2, 2, f_msg }, { "ask", 2, 2, f_ask },
+    { "keyhit", 0, 0, f_keyhit }, { "keydown", 1, 1, f_keydown }, { "sleep", 1, 1, f_sleep }, { "msg", 2, 2, f_msg }, { "ask", 2, 2, f_ask },
     { "len", 1, 1, f_len }, { "str", 1, 1, f_str }, { "int", 1, 1, f_int }, { "type", 1, 1, f_type },
     { "upper", 1, 1, f_upper }, { "lower", 1, 1, f_lower }, { "sub", 2, 3, f_sub }, { "find", 2, 3, f_find },
     { "replace", 3, 3, f_replace }, { "split", 2, 2, f_split }, { "join", 2, 2, f_join }, { "trim", 1, 1, f_trim },

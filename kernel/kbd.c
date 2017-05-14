@@ -7,6 +7,7 @@ volatile u32 kbd_count;
 static bool shift_l, shift_r, ctrl, alt, altgr, ext, numlock = true;
 static volatile bool want_reboot;
 static u8 dead;
+static volatile bool held[256];                     /* prave drzene klavesy; +128 = rozsirene (E0) */
 
 #define QSIZE 512
 static volatile u16 queue[QSIZE];
@@ -95,6 +96,7 @@ void kbd_irq(void)
     bool e = ext, down = !(sc & 0x80);
     ext = false;
     sc &= 0x7F;
+    held[(e ? 128 : 0) + sc] = down;
 
     switch (sc) {
     case 0x2A: if (!e) shift_l = down; return;      /* E0 2A je falesny shift */
@@ -154,6 +156,30 @@ void kbd_irq(void)
         else if (toup(base) == c) c = base;         /* Caps + Shift = male */
     }
     push_char(c, kbd_cz);
+}
+
+bool kbd_down(int k)
+{
+    static const u8 nav[] = { 0x48, 0x50, 0x4B, 0x4D, 0x47, 0x4F, 0x49, 0x51, 0x52, 0x53 };     /* poradi od KEY_UP */
+    if (k == K_SHIFT) return shift_l || shift_r;
+    if (k == K_CTRL) return ctrl;
+    if (k == K_ALT) return alt || altgr;
+    if (k >= KEY_UP && k <= KEY_DEL) return held[128 + nav[k - KEY_UP]] || (!numlock && held[nav[k - KEY_UP]]);
+    if (k >= KEY_F1 && k <= KEY_F10) return held[0x3B + k - KEY_F1];
+    switch (k) {
+    case KEY_F11: return held[0x57];
+    case KEY_F12: return held[0x58];
+    case KEY_ESC: return held[0x01];
+    case KEY_BS: return held[0x0E];
+    case KEY_TAB: return held[0x0F];
+    case KEY_ENTER: return held[0x1C] || held[128 + 0x1C];
+    case ' ': return held[0x39];
+    }
+    for (int sc = 0x02; sc <= 0x56; sc++) {         /* pismeno podle rozlozeni, na Shiftu a Caps Locku nezalezi */
+        int i = key_index(sc);
+        if (i >= 0 && held[sc] && ((u8)(kbd_cz ? cz_norm : us_norm)[i] == k || (u8)(kbd_cz ? cz_shift : us_shift)[i] == k)) return true;
+    }
+    return false;
 }
 
 void kbd_init(void)

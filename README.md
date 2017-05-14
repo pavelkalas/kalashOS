@@ -107,7 +107,8 @@ Spuštění: `RUN skript`, jen jméno skriptu, Enter v Commanderu nebo F9 v edit
 (při chybě skočí na její řádek). Přehled jazyka vypíše `RUN` bez parametrů,
 ukázky jsou v `\SKRIPTY` (`AHOJ`, `HADEJ`, `HAD`, `PISKVOR`, `UKOLY`, `HODINY`, `SIT`, `ZALOHA`).
 `BLUDISTE` je 3D hra s raycastingem: šipky, mezera střílí, M mapa, Esc konec.
-Pro vlastní hry bez blikání slouží `frame(1)` (kreslit potají) a `frame(0)` (ukázat snímek).
+Pro vlastní hry bez blikání slouží `frame(1)` (kreslit potají) a `frame(0)` (ukázat snímek),
+pro plynulý pohyb `keydown("UP")`, které platí, dokud se klávesa drží.
 
 F9 v editoru otevře dole terminál a skript v něm běží, text zůstává nahoře. Když skript
 čeká na `input()` nebo `key()`, klávesnice patří terminálu a v jeho okraji bliká „čeká na vstup“.

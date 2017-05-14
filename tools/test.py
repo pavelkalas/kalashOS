@@ -52,6 +52,9 @@ class VM:
                     'down': down, 'key': {'type': 'qcode', 'data': k}}}])
                 time.sleep(.004)
 
+    def hold(self, k, down):                            # drzet/pustit; QEMU stisk samo neopakuje
+        self.qmp('input-send-event', events=[{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': k}}}])
+
     def keys(self, *combos):
         for c in combos:
             self.key(c)
@@ -575,6 +578,13 @@ print("I", n, len(t), rnd(10) < 10)
     'KONEC': 'print("pred")\nexit()\nprint("po")\n',
     'CHYTAC': 'n = 0\nwhile true { try { n += 1\nprint("pokus", n)\nsleep(100)\nerror("x") } catch e { if e != "x" { print("zachyceno") } } }\n',
     'SEZNAM': 'print("vybrano", menu("Vyber", ["nula", "jedna", "dva"]))\n',
+    'DRZENI': r"""
+print("ceka na drzeni")
+while not keydown("w") or not keydown("UP") { }
+print("drzi obe")
+while keydown("UP") { }
+print("pusteno", keydown("w"), keydown("d"), keydown("SHIFT"))
+""",
     'NOVINKY': r"""
 m = {a: 1, "dva slova": [1, 2], 3: {x: null}}
 m.a += 4
@@ -696,6 +706,19 @@ def jazyk2(vm):
     for line in NOVINKY_VYSTUP:
         check('\n' + line + '\n' in vm.wait('\nKONEC', 20), 'jazyk: ' + line[:40], vm.screen())
     vm.shot('20-novinky')
+    vm.type('drzeni\n')
+    vm.wait('\nceka na drzeni')
+    vm.hold('w', True)
+    vm.hold('up', True)
+    vm.wait('\ndrzi obe')
+    time.sleep(.5)
+    check('\npusteno' not in vm.screen(), 'keydown drzi, i kdyz se stisk neopakuje', vm.screen())
+    vm.hold('up', False)
+    check('pusteno 1 0 0' in vm.wait('\npusteno'), 'keydown po pusteni', vm.screen())
+    vm.hold('w', False)
+    vm.wait('PŘIPRAVEN')
+    vm.key('ctrl-c')
+    vm.cmd('cls')
     vm.cmd('chytac', 'pokus 3')
     vm.key('ctrl-c')
     check('zachyceno' not in vm.wait('Přerušeno'), 'Ctrl+C nejde zachytit pres try')
@@ -745,9 +768,10 @@ def ukazky(vm):
     vm.type('bludiste\n')
     vm.wait('Poklady zbývá 3')
     a = vm.screen()
-    vm.keys('right', 'right', 'right')
-    time.sleep(1)
+    vm.hold('right', True)
+    time.sleep(.7)
     b = vm.screen()
+    vm.hold('right', False)
     vm.shot('24-bludiste')
     check(a != b, 'BLUDISTE se otaci', b)
     vm.key('spc')

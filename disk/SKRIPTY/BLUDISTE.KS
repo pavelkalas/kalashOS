@@ -9,10 +9,11 @@
 # Jazyk umí jen celá čísla, proto 1 políčko = 256 a sinus 1 = 1024.
 
 # ---- co si můžeš zkusit změnit ----
-RYCHLOST = 34                   # krok hráče
+RYCHLOST = 850                  # chůze za sekundu, 256 = jedno políčko
+OTACENI = 500                   # otáčení za sekundu, 1024 = celý kruh
+DUCH = 150                      # rychlost duchů, v každé úrovni o něco víc
 ZIVOTY = 3
-DUCH_KROK = 5                   # rychlost duchů
-SNIMEK = 40                     # ms na snímek
+SNIMEK = 30                     # ms na snímek
 
 # ---- obrazovka ----
 W = width()
@@ -21,13 +22,14 @@ V = R * 2                       # výška v půlznacích, ty jsou čtvercové
 S = W * 3 / 4                   # vzdálenost průmětny = zorný úhel
 H = min(S, V * 5 / 4)           # totéž pro výšku, v nízkém okně jsou zdi nižší
 
-SIN = [0, 100, 200, 297, 392, 483, 569, 650, 724, 792, 851, 903, 946, 980, 1004, 1019, 1024]
-func sinus(a) {                 # celý kruh má 128 dílků
-    a = (a % 128 + 128) % 128
-    let dole = a >= 64
-    a = a % 64
-    if a > 32 { a = 64 - a }
-    let v = a % 2 ? (SIN[a / 2] + SIN[a / 2 + 1]) / 2 : SIN[a / 2]
+SIN = [0, 100, 200, 297, 392, 483, 569, 650, 724, 792, 851, 903, 946, 980, 1004, 1019, 1024, 1024]
+func sinus(a) {                 # celý kruh má 1024 dílků, v tabulce je každý šestnáctý
+    a = (a % 1024 + 1024) % 1024
+    let dole = a >= 512
+    a = a % 512
+    if a > 256 { a = 512 - a }
+    let v = SIN[a / 16]
+    v += (SIN[a / 16 + 1] - v) * (a % 16) / 16
     return dole ? -v : v
 }
 
@@ -60,16 +62,18 @@ zasah = 0
 ukaz_mapu = true
 hotovo = false
 konec = false
-vpred = 0                       # rychlosti, samy pomalu klesají
+vpred = 0                       # současné rychlosti
 stranou = 0
 otaceni = 0
 plan = []
 dvere = 0
+stisk = {}
+ms = SNIMEK                     # jak dlouho trval poslední snímek
 veci = []                       # duchové, poklady a náboje
 hloubka = array(W, 0)           # vzdálenost zdi v každém sloupci
 N = 0                           # šířka bludiště
 mapa = []
-smer = 0                        # kam se hráč dívá, 0 až 127
+smer = 0                        # kam se hráč dívá, 0 až 1023
 px = 0                          # kde stojí
 py = 0
 
@@ -129,7 +133,7 @@ func nova_uroven() {
     stranou = 0
     otaceni = 0
     postav()
-    smer = mapa[N + 2] ? 32 : 0 # začni pohledem do chodby, ne do zdi
+    smer = mapa[N + 2] ? 256 : 0    # začni pohledem do chodby, ne do zdi
     veci = []
     zbyva = 2 + uroven
     pridej("poklad", zbyva)
@@ -150,7 +154,7 @@ func nova_uroven() {
 
 # ---- kreslení ----
 func paprsky() {
-    let cx = sinus(smer + 32)   # kosinus
+    let cx = sinus(smer + 256)  # kosinus
     let cy = sinus(smer)
     let mx0 = px / 256
     let my0 = py / 256
@@ -207,7 +211,7 @@ func paprsky() {
 func dal(a, b) { return a.hl > b.hl }
 
 func postavy() {
-    let cx = sinus(smer + 32)
+    let cx = sinus(smer + 256)
     let cy = sinus(smer)
     for o in veci {
         let dx = o.x - px
@@ -221,7 +225,7 @@ func postavy() {
         let v = H * 256 / o.hl
         let dno = (V + v) / 2
         if o.druh != "duch" { v = v / 2 }
-        else { dno -= v / 8 + sinus(ticks() / 12) * v / 16384 }      # duch se vznáší
+        else { dno -= v / 8 + sinus(ticks() * 2 / 3) * v / 16384 }      # duch se vznáší
         let x0 = W / 2 + o.bok * S / o.hl - v / 2
         if x0 >= W or x0 + v <= 0 { continue }
         let obr = OBR[o.druh]
@@ -273,7 +277,7 @@ func kresli() {
             put(W - N - 1 + o.x / 256, o.y / 512, o.druh == "duch" ? "d" : o.druh == "poklad" ? "$" : "n")
         }
         color(0x1C)
-        put(W - N - 1 + px / 256, py / 512, "\x1A\x19\x1B\x18"[(smer + 16) % 128 / 32])
+        put(W - N - 1 + px / 256, py / 512, "\x1A\x19\x1B\x18"[(smer + 128) % 1024 / 256])
     }
     color(zasah ? 0x4F : 0x1F)
     if zasah { zasah -= 1 }
@@ -314,8 +318,9 @@ func ozij() {                   # duchové a sbírání věcí
         let daleko = abs(dx) + abs(dy)
         if o.druh == "duch" {
             if daleko < 2500 and daleko > 0 {
-                o.x += dx * (DUCH_KROK + uroven) / daleko
-                o.y += dy * (DUCH_KROK + uroven) / daleko
+                let v = (DUCH + uroven * 25) * ms / 1000
+                o.x += dx * v / daleko
+                o.y += dy * v / daleko
             }
             if daleko < 130 {
                 zivoty -= 1
@@ -337,7 +342,9 @@ func ozij() {                   # duchové a sbírání věcí
     }
 }
 
-func omez(v, m) { return max(-m, min(m, v)) }
+func drzi(a, b) {               # drží se jedna z kláves? krátké ťuknutí mezi snímky je v "stisk"
+    return keydown(a) or keydown(b) or has(stisk, a) or has(stisk, b)
+}
 
 # ---- hra ----
 if R < 10 or W < 40 {
@@ -349,26 +356,25 @@ nova_uroven()
 
 while zivoty > 0 and not konec {
     t = ticks()
+    stisk = {}
     k = keyhit()
-    while k != "" {             # klávesa dá jen popostrčení, zbytek je setrvačnost
+    while k != "" {
         if k == "ESC" { konec = true }
-        else if k == "UP" or k == "w" { vpred = RYCHLOST }
-        else if k == "DOWN" or k == "s" { vpred = -RYCHLOST }
-        else if k == "LEFT" { otaceni = omez(otaceni - 5, 9) }
-        else if k == "RIGHT" { otaceni = omez(otaceni + 5, 9) }
-        else if k == "a" { stranou = -RYCHLOST }
-        else if k == "d" { stranou = RYCHLOST }
         else if k == " " { vystrel() }
         else if k == "m" { ukaz_mapu = not ukaz_mapu }
+        else { stisk[k] = true }
         k = keyhit()
     }
-    smer = (smer + otaceni / 3 + 128) % 128
-    otaceni = otaceni * 3 / 4
-    c = sinus(smer + 32)
+    # dokud se klávesa drží, rychlost roste k plné; po puštění hned klesne
+    vpred += ((drzi("UP", "w") - drzi("DOWN", "s")) * RYCHLOST - vpred) / 2
+    stranou += ((drzi("d", "D") - drzi("a", "A")) * RYCHLOST - stranou) / 2
+    otaceni += ((drzi("RIGHT", "RIGHT") - drzi("LEFT", "LEFT")) * OTACENI - otaceni) / 2
+    smer = (smer + otaceni * ms / 1000 + 1024) % 1024
+    c = sinus(smer + 256)
     s = sinus(smer)
-    krok((vpred * c - stranou * s) / 1024, (vpred * s + stranou * c) / 1024)
-    vpred = vpred * 7 / 8
-    stranou = stranou * 7 / 8
+    vp = vpred * ms / 1000      # stejná rychlost na pomalém i rychlém počítači
+    st = stranou * ms / 1000
+    krok((vp * c - st * s) / 1024, (vp * s + st * c) / 1024)
     ozij()
     if hotovo {
         body += 200
@@ -379,6 +385,7 @@ while zivoty > 0 and not konec {
     }
     kresli()
     sleep(max(0, SNIMEK - (ticks() - t)))
+    ms = max(10, min(100, ticks() - t))
 }
 msg("Bludiště 3D", (zivoty > 0 ? "Konec hry." : "Duchové tě dostali!") + "\nÚroveň " + uroven + ", body: " + body)
 cls()
