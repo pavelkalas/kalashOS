@@ -8,6 +8,7 @@ Doc *D = docs;
 static char clip[TMAX], io[2 * TMAX];
 static int  cliplen;
 static char needle[40], swap[40];
+#define CLIP_KEEP (64 * 1024)                        /* vetsi schranka se do relace neuklada */
 
 static TermSet ts;
 static int  th;                                     /* vyska okna terminalu, 0 = zavreny */
@@ -1151,6 +1152,68 @@ static bool window_key(int k)
     return false;
 }
 
+int edit_count(void) { return ndoc; }
+
+/* neulozeny text jde do relace cely, ulozeny se znovu precte z disku */
+static void ses_doc(Ses *s, bool *gone)
+{
+    char path[PATHMAX], name[33];
+    Doc *d = D;
+    strlcpy(path, d->path, sizeof path);
+    strlcpy(name, d->name, sizeof name);
+    ses_str(s, path, sizeof path);
+    ses_str(s, name, sizeof name);
+    int len = ses_int(s, d->len, 0, TMAX), draft = ses_int(s, d->dirty, 0, 1), crlf = ses_int(s, d->crlf, 0, 1);
+    if (s->load && path[0] && !draft) *gone = load(path, len > 0) != 0;
+    if (s->load && path[0]) set_path(path);
+    if (draft) {
+        d->len = ses_blob(s, d->t, d->len, TMAX);
+        d->t[d->len] = 0;
+        if (s->load) { d->crlf = crlf; d->dirty = true; d->usaved = -1; }
+    }
+    strlcpy(d->name, name, sizeof d->name);
+    d->ovr = ses_int(s, d->ovr, 0, 1);
+    d->ro = ses_int(s, d->ro, 0, 1);
+    d->cur = ses_int(s, d->cur, 0, d->len);
+    d->anchor = ses_int(s, d->anchor, -1, d->len);
+    d->top = ses_int(s, d->top, 0, TMAX);
+    d->left = ses_int(s, d->left, 0, TMAX);
+    d->want = ses_int(s, d->want, 0, TMAX);
+    if (s->load && d->top > line_no(d->len)) d->top = 0;            /* soubor se mezitim zkratil */
+}
+
+void edit_session(Ses *s, char *lost, int size)
+{
+    int n = ses_int(s, ndoc, 0, MAXDOC), cur = ses_int(s, curdoc, 0, MAXDOC - 1), was = curdoc, orig = cur;
+    bool first = true;
+    if (s->load) { for (int i = 0; i < MAXDOC; i++) docs[i].used = false; ndoc = 0; }
+    for (int i = 0; i < n && !s->bad; i++) {
+        bool gone = false;
+        if (s->load) { ord[ndoc] = ndoc; D = &docs[ndoc++]; reset(); }
+        else D = doc_at(i);
+        ses_doc(s, &gone);
+        if (!gone) continue;                        /* soubor uz na disku neni */
+        snprintf(lost + strlen(lost), size - strlen(lost), "%sC:%s\n", first ? "Tyto soubory nejdou otevřít, asi už na disku nejsou:\n" : "", D->path);
+        first = false;
+        D->used = false;
+        ndoc--;
+        if (orig > i) cur--;
+    }
+    if (s->load && !ndoc) { ndoc = 1; ord[0] = 0; D = docs; reset(); }
+    select_doc(!s->load ? was : cur < ndoc ? cur : ndoc - 1);
+    th = ses_int(s, th > 0, 0, 1) ? s->load ? SCR_H / 3 : th : 0;
+    panel = ses_int(s, panel, 0, 1);
+    focus = ses_int(s, focus, F_EDIT, F_PANEL);
+    lastwin = ses_int(s, lastwin, F_EDIT, F_TERM);
+    ses_str(s, needle, sizeof needle);
+    ses_str(s, swap, sizeof swap);
+    cliplen = s->load || cliplen <= CLIP_KEEP ? ses_blob(s, clip, cliplen, CLIP_KEEP) : (ses_blob(s, clip, 0, 0), cliplen);
+    panel_session(s);
+    terms_session(s, &ts, SCR_W - 2);
+    if (!ts.n) th = 0;
+    if ((focus == F_TERM && !th) || (focus == F_PANEL && !panel)) focus = F_EDIT;
+}
+
 /* true = editor uz bezi (treba EDIT z jeho terminalu), soubor se otevrel jako dalsi zalozka */
 bool edit_run(const char *path, bool readonly)
 {
@@ -1158,21 +1221,28 @@ bool edit_run(const char *path, bool readonly)
     if (active) { if (open_doc(path, readonly, false, true)) focus = F_EDIT; return true; }
     active = true;
     ui_full(&saved);
-    ndoc = curdoc = th = 0;
-    for (int i = 0; i < MAXDOC; i++) docs[i].used = false;
-    D = docs;
-    memset(&ts, 0, sizeof ts);
+    bool back = session_resuming();                 /* stav uz nacetla edit_session() */
+    if (!back) {
+        ndoc = curdoc = th = 0;
+        for (int i = 0; i < MAXDOC; i++) docs[i].used = false;
+        D = docs;
+        memset(&ts, 0, sizeof ts);
+        panel = false;
+        focus = lastwin = F_EDIT;
+    } else if (ts.n) terms_place(&ts, 1, FOOT - SCR_H / 3 + 1, SCR_W - 2, SCR_H / 3 - 2);
     ts.mode = RL_PANE;
     ts.state = term_state;
     ts.slot = SC_TTABS;
-    panel = quit = false;
+    quit = false;
     note = NULL;
-    focus = lastwin = F_EDIT;
     intel_hide();
     v_fill(0, 1, SCR_W, SCR_H - 1, ' ', 0x17);
-    if (open_doc(path, readonly, false, false)) {
+    if (back || open_doc(path, readonly, false, false)) {
+        session_push('E');
         ui_bar = 1;                                 /* napoveda klaves je nahore */
         kbd_full = true;
+        draw();
+        session_next();
         while (!quit) {
             draw();
             int k;
@@ -1189,6 +1259,7 @@ bool edit_run(const char *path, bool readonly)
             if (window_key(k)) continue;
             if (focus == F_PANEL) action(panel_key(k)); else edit_key(k);
         }
+        session_pop();
     }
     while (ts.n) terms_close(&ts);
     v_cursor_block(false);

@@ -284,6 +284,7 @@ const char *auth_del(const char *name)
     nusers--;
     int r = users_save();
     if (r) return fs_error(r);
+    session_forget(gone);
     log_event("AUDIT", "smazán účet %s", gone);
     return NULL;
 }
@@ -314,6 +315,7 @@ void auth_login(bool lock)
     void (*hook)(bool) = key_wait_hook;
     if (!auth_enabled()) return;
     int bar = ui_bar;
+    session_hold(true);
     ui_bar = 0;
     key_wait_hook = NULL;
     v_save(&saved);
@@ -382,6 +384,7 @@ void auth_login(bool lock)
     if (title[0]) ui_title(title, flag);
     ui_bar = bar;
     v_restore(&saved);
+    session_hold(false);
     key_wait_hook = hook;
     kbd_break = false;
     log_event("INFO", lock ? "stanice odemčena" : "přihlášení");

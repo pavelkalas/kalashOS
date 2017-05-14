@@ -403,6 +403,9 @@ void settings_run(void)
     disk = ed;
     cat = sel = focus = 0;
     build();
+    session_push('S');
+    draw();
+    session_next();
     for (;;) {
         draw();
         int k = getkey();
@@ -435,6 +438,7 @@ void settings_run(void)
         }
     }
     active = false;
+    session_pop();
     ui_full_end(&saved);
     kbd_break = false;
 }

@@ -197,6 +197,7 @@ void host_relaunch(void)
 
 void reboot(void)
 {
+    session_now();
     host_relaunch();                        /* zmena site potrebuje i nove spusteni QEMU */
     __asm__ volatile("cli");
     for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) { }
@@ -208,6 +209,7 @@ void reboot(void)
 
 void poweroff(void)
 {
+    session_now();
     outw(0x604, 0x2000);                    /* QEMU */
     outw(0xB004, 0x2000);                   /* Bochs / stare QEMU */
     outw(0x4004, 0x3400);                   /* VirtualBox */

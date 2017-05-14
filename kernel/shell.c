@@ -1165,14 +1165,19 @@ static bool complete(LineEd *l, bool restart)
     return true;
 }
 
+void line_init(Line *l)
+{
+    le_init(&l->l, l->b, LINE);
+    l->hp = hist_n;
+    l->tab = false;
+}
+
 void line_open(Line *l)
 {
     if (term_x > term_cols - 24) term_putc('\n');
     l->b[0] = 0;
-    le_init(&l->l, l->b, LINE);
-    l->hp = hist_n;
+    line_init(l);
     l->x = term_x;
-    l->tab = false;
     l->open = true;
 }
 
@@ -1266,9 +1271,21 @@ static void main_state(int st)
     if (st) { ui_status("PRACUJI", 0x4F); return; }
     snprintf(t, sizeof t, "%s  C:%s", auth_user, fs_cwd);
     ui_title(t, NULL);
-    ui_footer(SCR_W < 100 ? "F1 Pomoc|F2 Commander|F4 Editor|F5 Monitor|Ctrl+T Terminál"
+    if (session_available()) ui_footer(SCR_W < 100 ? "F1 Pomoc|F2 Commander|F4 Editor|F5 Monitor|F6 Obnovit relaci"
+                          : "F1 Pomoc|F2 Commander|F3 Poslední|F4 Editor|F5 Monitor|F6 Obnovit relaci|F12 CZ/US|Ctrl+T Nový terminál", "PŘIPRAVEN", 0x2F);
+    else ui_footer(SCR_W < 100 ? "F1 Pomoc|F2 Commander|F4 Editor|F5 Monitor|Ctrl+T Terminál"
                           : "F1 Pomoc|F2 Commander|F3 Poslední|F4 Editor|F5 Monitor|F12 CZ/US|Ctrl+T Nový terminál|Ctrl+Mezera Další",
               "PŘIPRAVEN", 0x2F);
+}
+
+int shell_terms(void) { return mainset.n; }
+
+void shell_session(Ses *s)
+{
+    int n = ses_int(s, hist_n < HIST ? hist_n : HIST, 0, HIST);
+    for (int i = 0; i < n; i++) ses_str(s, hist[s->load ? i : (hist_n - n + i) % HIST], LINE);
+    if (s->load) hist_n = n;
+    terms_session(s, &mainset, SCR_W);
 }
 
 void shell_run(bool safe)
@@ -1287,9 +1304,12 @@ void shell_run(bool safe)
     if (cfg.keyb) kbd_cz = cfg.keyb == 1;           /* volba v SETTINGS ma prednost */
     if (safe) kerr("Nouzový start: platí výchozí nastavení, AUTOEXEC.BAT se nespustil. Opravu udělejte v SETTINGS.\n");
     if (auth_notice[0]) kerr("%s\n", auth_notice);
+    session_start();
+    session_offer();
     echo_on = true;
     kbd_break = false;
     terms_adopt(m);                                 /* vypis ze startu patri prvnimu terminalu */
+    bool resume = false;
     for (;;) {
         bool tabs = m->n > 1;
         terms_place(m, 0, 1 + tabs, SCR_W, SCR_H - 2 - tabs);
@@ -1300,10 +1320,12 @@ void shell_run(bool safe)
             terms_tabs(m, 7, 1, SCR_W - 8, 0x17, 0x70);
         }
         terms_draw(m);
+        if (resume) { resume = false; terms_inside(m, session_next); continue; }
         int k = terms_step(m);
         if (!k || terms_key(m, k)) continue;
         if (k == CTRL('T')) terms_new_ask(m);
         else if (k == CTRL('W') && m->n > 1) terms_close(m);
         else if (k == CTRL('R')) terms_rename(m);
+        else if (k == KEY_F6) resume = session_load();
     }
 }

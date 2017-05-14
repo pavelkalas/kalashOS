@@ -183,6 +183,7 @@ int getkey(void)
         }
         if (want_reboot) reboot();                  /* az tady, ne uprostred zapisu na disk */
         ui_idle();
+        session_idle(idle);
         cpu_idle();
     }
     if (hook && key_wait_hook) key_wait_hook(false);

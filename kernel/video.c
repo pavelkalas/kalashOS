@@ -399,7 +399,9 @@ int term_history(void)
             for (int x = 0; x < term_cols; x++) v_put(term_left + x, TERM_TOP + r, src[x], src[x] >> 8, BL_NONE);
         }
         v_text(term_left + term_cols - 14, TERM_TOP, " \x18\x19 HISTORIE ", 0x5F, BL_SWAP);
+        session_hold(true);                         /* na obrazovce neni to, co v terminalu */
         k = getkey();
+        session_hold(false);
         if (k == KEY_PGUP) off += TERM_ROWS - 1;
         else if (k == KEY_PGDN) off -= TERM_ROWS - 1;
         else if (k == KEY_UP) off++;

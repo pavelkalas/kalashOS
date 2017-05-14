@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 3.1
+KalashOS Enterprise Edition 3.2
 ===============================
 
 Rychlý start:
@@ -31,6 +31,11 @@ Síť:
   SERVE \WEB           HTTP server; stránku otevřete v prohlížeči na PC,
                        po uložení změny se sama načte znovu
   SERVE /STOP          zastaví server
+
+Obnovení relace:
+
+  F6                   po startu vrátí otevřené soubory, terminály, menu
+                       a další okna z minula, i neuložený text
 
 Skripty KalashScript (.KS):
 

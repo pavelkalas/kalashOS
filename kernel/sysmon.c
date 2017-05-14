@@ -73,6 +73,9 @@ void sysmon_run(void)
     v_cursor_show(false);
     v_fill(0, 1, SCR_W, SCR_H - 2, ' ', A);
     ui_title("Monitor systému", " \x07 ŽIVĚ ");
+    session_push('M');
+    session_now();                                  /* dal uz se tu na klavesu jen ceka */
+    session_next();
     ui_footer("Esc Zpět", "MONITOR", 0x2F);
     snprintf(b, sizeof b, "Procesor - posledních %d s", GW);
     ui_frame(0, 1, SX, GH + 3, A, b, 0x1E, false);
@@ -92,6 +95,7 @@ void sysmon_run(void)
     }
     do refresh(); while (!ui_sleep(50));
     getkey();
+    session_pop();
     ui_full_end(&saved);
 }
 

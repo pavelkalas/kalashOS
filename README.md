@@ -45,6 +45,18 @@ nastavením, třeba když se nepovede rozlišení. Ochrana hesel platí i tehdy.
 Adresu a port zná i QEMU, proto je `tools/run.sh` čte z disku. Po jejich změně se při
 restartu okno QEMU zavře a otevře znovu.
 
+## Obnovení relace
+
+Po startu a přihlášení nabídne systém předchozí relaci, **F6** ji obnoví: otevře editor se všemi
+záložkami, neuloženým textem a kurzorem na svém místě, menu i dokumentaci, terminály s obsahem,
+složkou, rozepsaným příkazem a historií, Commander, monitor i HTTP server. V červeném terminálu
+zůstanou proměnné a funkce. Nevrátí se rozběhnutý skript, historie kroků zpět (Ctrl+Z) ani
+neuložené změny v `SETTINGS`.
+
+Stav se ukládá sám po vteřině bez psaní a při vypnutí, takže přežije i zavření okna QEMU. Každý
+uživatel má svou relaci v `\SYSTEM\RELACE`; je to nešifrovaný soubor a jsou v něm i neuložené texty.
+Dokud F6 nestisknete, prázdný terminál rozdělanou práci nepřepíše.
+
 ## Editor
 
 Na obrazovce je najednou editor, vpravo menu (F8) a dole terminál (F7). Alt+Tab mezi nimi přepíná,

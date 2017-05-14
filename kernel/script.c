@@ -599,6 +599,7 @@ static Node *statement(bool top)
     if (iskw("func")) {
         if (!top) die("Funkci lze definovat jen mimo jiné bloky");
         n = node(N_FUNC);
+        const char *from = S->p - 4;                /* i se slovem func */
         next();
         n->name = new_name();
         Node *old = S->funcs;
@@ -610,6 +611,14 @@ static Node *statement(bool top)
         for (Node *a = n->a; a; a = a->next) { if (a->type != N_VAR) die("Parametr musí být jméno"); n->op++; }
         n->b = block();
         S->kept = true;
+        if (S->repl) {                              /* zapis funkce pro obnoveni relace */
+            const char *end = S->p;
+            while (end > from && end[-1] != '}') end--;
+            V text = vstrn(from, end - from);
+            Node *f = old ? old : n;
+            drop(f->val);
+            f->val = text;
+        }
         if (old) { old->a = n->a; old->b = n->b; old->op = n->op; }     /* v terminalu lze funkci zadat znovu */
         else { n->next = S->funcs; S->funcs = n; }
         return node(N_BLOCK);
@@ -2139,6 +2148,99 @@ void repl_run(Repl *r, const char *src)
     if (kbd_break) kbd_flush();
     kbd_break = false;
     term_color(term_base);
+}
+
+/* ---- relace: funkce jako text, promenne hodnotou ---- */
+#define REPL_SES (256 * 1024)                       /* nejvic dat z jednoho terminalu */
+static void ses_v(Ses *s, V *v, int level)
+{
+    int t = ses_int(s, level > 50 ? V_NULL : v->t, V_NULL, V_MAP), n;
+    if (s->load) *v = vnull();
+    if (t == V_INT) *v = vint(ses_int(s, v->i, -2147483647 - 1, 2147483647));
+    else if (t == V_STR) {
+        if (!s->load) { ses_blob(s, v->s->d, v->s->len, MAXSTR); return; }
+        u32 at = s->n;
+        n = ses_int(s, 0, 0, MAXSTR);
+        if (s->bad || (u32)n > s->max - s->n) { s->bad = true; return; }
+        *v = (V){ .t = V_STR, .s = snew(n) };
+        s->n = at;
+        ses_blob(s, v->s->d, n, n);
+    } else if (t == V_ARR) {
+        n = ses_int(s, v->t == V_ARR ? v->a->n : 0, 0, 1 << 24);
+        if (s->load) *v = varr(4);
+        for (int i = 0; i < n && !s->bad; i++) {
+            if (s->load) apush(v->a, vnull());
+            ses_v(s, &v->a->v[i], level + 1);
+        }
+    } else if (t == V_MAP) {
+        n = ses_int(s, v->t == V_MAP ? v->m->k->n : 0, 0, 1 << 24);
+        if (s->load) *v = vmap();
+        for (int i = 0; i < n && !s->bad; i++) {
+            if (s->load) { apush(v->m->k, vstrn("", 0)); apush(v->m->v, vnull()); }
+            ses_v(s, &v->m->k->v[i], level + 1);
+            ses_v(s, &v->m->v->v[i], level + 1);
+        }
+    }
+}
+
+static __attribute__((noinline)) void vars_load(Ses *s)
+{
+    char name[64];
+    if (__builtin_setjmp(S->jb)) return;
+    if (!S->names) { S->names = mem(1024 * sizeof *S->names); S->args = varr(0).a; }
+    while (!s->bad && ses_int(s, 0, 0, 1)) {
+        V v = vnull();
+        ses_str(s, name, sizeof name);
+        ses_v(s, &v, 0);
+        *env_add(&S->globals, intern(name, strlen(name))) = v;
+    }
+}
+
+void repl_session(Ses *s, Repl *r)
+{
+    static char src[32 * 1024];
+    State *st = &r->st;
+    int size = ses_int(s, 0, 0, REPL_SES);          /* delka bloku se doplni na konci */
+    u32 from = s->n, max = s->max;
+    if (s->bad) return;
+    if (s->load) {
+        if ((u32)size > max - from) { s->bad = true; return; }
+        s->max = from + size;
+        while (ses_int(s, 0, 0, 1)) { ses_str(s, src, sizeof src); repl_run(r, src); }
+        Pool *old = begin(st, &r->pool);
+        st->repl = st->quiet = true;
+        st->tr = NULL;
+        S = st;
+        vars_load(s);
+        st->quiet = false;
+        S = st->up;
+        pool = old;
+        s->n = from + size;                         /* dalsi data plati, i kdyby se neco nepovedlo */
+        s->max = max;
+        s->bad = false;
+        return;
+    }
+    if (max - from > REPL_SES) s->max = from + REPL_SES;
+    for (Node *f = st->funcs; f; f = f->next) {
+        u32 at = s->n;
+        if (f->val.t != V_STR || f->val.s->len >= (int)sizeof src) continue;
+        ses_int(s, 1, 0, 1);
+        ses_str(s, f->val.s->d, sizeof src);
+        if (s->bad || s->max - s->n < 8) { s->n = at; s->bad = false; }
+    }
+    ses_int(s, 0, 0, 1);
+    for (int i = 0; i < st->globals.n; i++) {       /* co se nevejde, vynecha se */
+        u32 at = s->n;
+        if (strlen(st->globals.name[i]) > 63) continue;
+        ses_int(s, 1, 0, 1);
+        ses_str(s, (char *)st->globals.name[i], 64);
+        ses_v(s, &st->globals.val[i], 0);
+        if (s->bad || s->max - s->n < 8) { s->n = at; s->bad = false; }
+    }
+    ses_int(s, 0, 0, 1);
+    s->max = max;
+    size = s->n - from;
+    memcpy(s->b + from - 4, &size, 4);
 }
 
 /* ---- kontrola bez spusteni ---- */

@@ -28,8 +28,18 @@ void terms_place(TermSet *s, int x, int y, int w, int h)
     s->x = x; s->y = y; s->w = w; s->h = h;
 }
 
+static TermSet *live[12];                            /* terminaly prave v praci, NULL = prekryte programem */
+static int nlive;
+
+void terms_sync(void) { if (nlive && live[nlive - 1]) terms_adopt(live[nlive - 1]); }
+void terms_cover(bool on)
+{
+    if (on) { terms_sync(); live[nlive++] = NULL; } else nlive--;
+}
+
 static void enter(TermSet *s)
 {
+    live[nlive++] = s;
     Term *t = terms_cur(s);
     Ent e;
     TermCtx c = { t->x, s->y + t->y, s->y, s->y + s->h - 1, s->x, s->w, t->base, &t->back };
@@ -53,6 +63,7 @@ void terms_adopt(TermSet *s)
 static void leave(TermSet *s)
 {
     terms_adopt(s);
+    nlive--;
     term_set(&s->outer);
     strlcpy(fs_cwd, s->cwd, PATHMAX);
 }
@@ -246,6 +257,78 @@ int terms_step(TermSet *s)
     leave(s);
     kbd_full = full;
     return r;
+}
+
+void terms_inside(TermSet *s, void (*f)(void))
+{
+    enter(s);
+    f();
+    leave(s);
+}
+
+/* ---- relace ---- */
+#define KEEP_LINES 200                              /* radku historie, ktere se ukladaji */
+static void ses_row(Ses *s, u16 *c, int w, u16 blank)       /* bez prazdneho konce radku */
+{
+    int n = w;
+    while (n && c[n - 1] == blank) n--;
+    n = ses_blob(s, c, n * 2, w * 2) / 2;
+    if (s->load) for (; n < w; n++) c[n] = blank;
+}
+
+static void ses_term(Ses *s, Term *t, int ow, int oh, int w)
+{
+    static u16 row[MAX_W];
+    t->ks = ses_int(s, t->ks, 0, 1);
+    ses_str(s, t->name, sizeof t->name);
+    ses_str(s, t->cwd, PATHMAX);
+    ses_str(s, t->home, PATHMAX);
+    ses_str(s, t->more, sizeof t->more);
+    t->base = ses_int(s, t->base, 0, 255);
+    t->x = ses_int(s, t->x, 0, w - 1);
+    t->y = ses_int(s, t->y, 0, oh - 1);
+    u16 blank = t->base << 8 | ' ';
+    for (int r = 0; r < oh; r++) {                  /* pri jinem rozliseni se radky zkrati nebo doplni */
+        if (!s->load) { ses_row(s, t->cell + r * ow, ow, blank); continue; }
+        ses_row(s, row, ow, blank);
+        for (int i = 0; i < w; i++) t->cell[r * w + i] = i < ow ? row[i] : blank;
+    }
+    int n = ses_int(s, t->back.n < KEEP_LINES ? t->back.n : KEEP_LINES, 0, KEEP_LINES);
+    for (int i = 0; i < n; i++) {
+        u16 *l = t->back.line[s->load ? i : (t->back.head - n + i + SB_LINES) % SB_LINES];
+        ses_row(s, l, ow, blank);
+        if (s->load) for (int k = ow; k < w; k++) l[k] = blank;
+    }
+    if (s->load) t->back.n = t->back.head = n;
+    Line *l = &t->line;
+    int open = ses_int(s, l->open, 0, 1), pos = ses_int(s, l->l.pos, 0, LINE - 1), x = ses_int(s, l->x, 0, MAX_W);
+    ses_str(s, l->b, LINE);
+    if (s->load) {
+        line_init(l);
+        l->open = open && w >= ow;
+        l->x = x;
+        l->l.pos = pos < l->l.len ? pos : l->l.len;
+    }
+}
+
+void terms_session(Ses *s, TermSet *t, int w)
+{
+    int n = ses_int(s, t->n, 0, MAXTERM), cur = ses_int(s, t->cur, 0, MAXTERM - 1);
+    int ow = ses_int(s, t->w, 0, MAX_W), oh = ses_int(s, t->h, 0, MAX_H);
+    if (s->load) {
+        while (t->n) terms_close(t);
+        t->w = w;
+        t->h = oh;
+    }
+    for (int i = 0; i < n && !s->bad; i++) {
+        if (s->load) { memset(&t->t[i], 0, sizeof t->t[i]); t->ord[i] = i; t->t[i].used = true; t->n++; }
+        Term *m = &t->t[t->ord[i]];
+        ses_term(s, m, ow, oh, w);
+        if (!m->ks) continue;
+        if (s->load && !(m->repl = repl_new())) { s->bad = true; break; }
+        repl_session(s, m->repl);
+    }
+    t->cur = cur < t->n ? cur : 0;
 }
 
 void terms_run(TermSet *s, const char *path)

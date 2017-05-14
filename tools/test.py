@@ -1683,6 +1683,234 @@ def pomucky(vm):
     vm.wait('PŘIPRAVEN')
 
 
+def vypni(vm, img, cekat=1.7):
+    """Tvrde vypnuti, jako kdyz se zavre okno QEMU; disk musi zustat v poradku."""
+    time.sleep(cekat)                               # relace se uklada po vterine bez psani
+    vm.quit()
+    r = subprocess.run(['fsck.fat', '-n', img], capture_output=True, text=True)
+    check(r.returncode == 0, 'fsck.fat po tvrdem vypnuti', r.stdout)
+
+
+def relace(vm):
+    """F6 po startu obnovi, co bylo otevrene."""
+    vm.key('f6')
+    vm.wait('Není co obnovit')
+    vm.key('ret')
+    vm.key('f12')
+    vm.type('cd skripty\necho prvni\n')
+
+
+def relace_po(img, tmp, **druhe):
+    """druhe = jina obrazovka pri obnove (pro rezim 80x25)."""
+    dalsi = lambda **kw: boot(img, tmp, **kw)
+    text, panel, pane = (lambda i: lambda: okna(vm)[i])(0), (lambda i: lambda: okna(vm)[i])(1), (lambda i: lambda: okna(vm)[i])(2)
+    vm = dalsi()
+    s = vm.wait('F6 obnoví relaci z')
+    check('Obnovit relaci' in s and '18:58' in s and 'editor' not in s, 'po startu se relace nabidne', s)
+    vm.key('f6')
+    s = vm.wait('\nprvni')
+    check('C:\\SKRIPTY>' in s and 'F6 obnoví' not in s, 'EXIT ulozi terminal i slozku', s)
+    vm.type('dir > \\smaz.txt\n')
+    vm.type('serve \\web\n')
+    vm.wait('Zveřejněno', 60)
+    vm.type('kc\n')
+    vm.wait('Kalash Commander')
+    vm.type('p')
+    vm.key('f4')
+    vm.wait('1 PISKVOR.KS')
+    vm.keys(*['down'] * 5)
+    for jmeno in ('\\smaz.txt', 'ahoj.ks'):
+        vm.key('ctrl-n')
+        vm.type(jmeno)
+        vm.key('ctrl-o')
+        vm.wait(jmeno.strip('\\').upper())
+        cekej(lambda: jmeno not in text(), 'otevreni')
+    vm.type('# neulozeno ')
+    vm.key('ctrl-n')
+    vm.type('novy text\nbez jmena')
+    vm.key('f7')
+    vm.wait('F7Zavřít')
+    vm.type('echo dole\nech')
+    vm.wait('>ech')
+    vm.key('ctrl-t')
+    vm.wait('(červený)')
+    vm.keys('down', 'ret')
+    vm.wait('Jméno záložky')
+    vm.key('ret')
+    vm.wait('2 KScript 2')
+    vm.type('func dva(n) {\nif n < 0 { return "}" }\nreturn n * 2\n}\nx = [-7, "dva \\"\\n", {a: {b: [1]}}, null, 2147483647]\n')
+    vm.wait('2147483647]')
+    vm.key('f8')
+    vm.wait('CSS Docs')
+    vm.keys('c', 'ret', 'down', 'down', 'down')
+    cekej(lambda: '#jmeno' in panel().split('─')[-1], 'dokumentace')
+    pred = vm.screen().split('\n')[2:]
+    vypni(vm, img)
+
+    # neco maleho po startu nesmi rozdelanou praci prepsat
+    mt('mdel', '-i', img, '::/SMAZ.TXT')
+    vm = dalsi()
+    vm.wait('editor (souborů: 4), Commander')
+    vm.type('ver\n')
+    vypni(vm, img)
+
+    if druhe:                                       # obnova v jinem rozliseni a zpet
+        vm = dalsi(**druhe)
+        vm.key('f6')
+        vm.wait('SMAZ.TXT')
+        vm.key('ret')
+        vm.wait('CSS Docs')
+        s = vm.wait('F7 = terminál')
+        check('novy text' in text() and 'KScript 2' in s and 'dva \\"\\n' in pane(), 'obnova v jinem rozliseni', s)
+        vm.shot('44-relace-jina')
+        vypni(vm, img)
+    vm = dalsi()
+    vm.shot('45-relace-nabidka' if not druhe else '46-relace-nabidka-text')
+    vm.key('f6')
+    if not druhe:
+        s = vm.wait('nejdou otevřít')
+        check('C:\\SMAZ.TXT' in s, 'smazany soubor se ohlasi', s)
+        vm.key('ret')
+    vm.wait('CSS Docs')
+    vm.wait('F7 = terminál')
+    time.sleep(.3)
+    ted = vm.screen().split('\n')[2:]
+    bez = lambda r: re.sub(r'[═ ]+', ' ', re.sub(r'\d \*?\S+\.(TXT|KS)|\d \*Nový|CSS Docs', '', r))
+    if not druhe:
+        check([bez(r) for r in ted] == [bez(r) for r in pred], 'obrazovka je stejna jako pred vypnutim', '\n'.join(pred + ted))
+        vm.shot('47-relace')
+    check('*Nový' in vm.screen() and 'SMAZ' not in vm.screen() and '#jmeno' in panel().split('─')[-1], 'zalozky a vybrane heslo', vm.screen())
+    vm.keys('alt-tab')                               # menu -> editor
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('!')
+    cekej(lambda: '\nbez jmena!\n' in text(), 'neulozeny text i s kurzorem')
+    vm.keys('ctrl-2')
+    cekej(lambda: '# neulozeno # Uk' in text(), 'neulozena zmena')
+    check('*AHOJ.KS' in vm.screen(), 'neulozene zmeny jsou zpet a porad neulozene', vm.screen())
+    vm.key('ctrl-1')
+    cekej(lambda: 'iškvor' in text(), 'soubor z disku')
+    vm.wait('Řádek 6/')
+    check(True, 'kurzor je na svem miste')
+    vm.key('f7')
+    vm.wait('F7Zavřít')
+    vm.type('cls\ndva(21)\nx\n')
+    cekej(lambda: '\n42\n' in pane() and '{a: {b: [1]}}' in pane() and '2147483647]\n' in pane(), 'KalashScript: ' + pane())
+    check(True, 'promenne a funkce KalashScriptu')
+    vm.key('ctrl-1')
+    vm.type('o znovu\n')
+    cekej(lambda: ('\nznovu\n' in pane()) or (druhe and '\nC:\\SKRIPTY>o znovu' in pane()), 'rozepsany prikaz')
+    check('\ndole\n' in pane(), 'obsah terminalu a rozepsany prikaz', pane())
+    vm.keys('esc', 'f10')
+    for _ in range(2):
+        vm.wait('Neuložené změny')
+        vm.keys('right', 'ret')
+        time.sleep(.3)
+    s = vm.wait('Kalash Commander')
+    check('PISKVOR.KS' in s, 'pod editorem je Commander', s)
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+    check('Zveřejněno:     C:\\WEB' in vm.cmd('serve', 'Zveřejněno'), 'HTTP server zase bezi', vm.screen())
+    vm.keys('up', 'up')
+    vm.wait('>cls')
+    vm.keys('up', 'up', 'up')                        # historie prikazu z minula
+    cekej(lambda: re.search(r'>\w', vm.screen()), 'historie')
+    vm.key('esc')
+    vm.type('sysmon\n')
+    vm.wait('Poslední události')
+    vypni(vm, img, .8)
+    vm = dalsi()
+    vm.key('f6')
+    vm.wait('Poslední události')
+    check(True, 'SYSMON se otevre znovu')
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+    vypni(vm, img, 2)
+
+    soubor = [x for x in mt('mdir', '-b', '-i', img, '::/SYSTEM/RELACE').decode().split() if x.endswith('.SES')]
+    check(len(soubor) == 1, 'jeden soubor relace', soubor)
+    data = bytearray(mt('mcopy', '-i', img, soubor[0], '-'))
+    data[len(data) // 2] ^= 0x55
+    zapis(img, tmp, soubor[0][2:], bytes(data))
+    vm = dalsi()
+    vm.key('f6')
+    vm.wait('poškozený')
+    vm.key('ret')
+    check('KalashOS' in vm.cmd('ver', 'verze'), 'poskozena relace nevadi')
+    return vm
+
+
+def relace_text(vm):
+    relace(vm)
+
+
+def relace_text_po(img, tmp):
+    return relace_po(img, tmp, vga='cirrus')
+
+
+def relace_ucty(vm):
+    """Kazdy uzivatel ma svou relaci."""
+    vm.key('f12')
+    for jmeno in ('pavel', 'eva'):
+        vm.type(f'user add {jmeno}\n')
+        if jmeno == 'eva':
+            vm.wait('současné heslo (PAVEL)')
+            vm.type('Tajne123\n')
+        vm.wait('Nové heslo pro ' + jmeno.upper())
+        vm.type('Tajne123\n')
+        vm.wait('Heslo znovu')
+        vm.type('Tajne123\n')
+        vm.wait('Účet vytvořen')
+        vm.type('cls\n')
+
+
+def relace_ucty_po(img, tmp):
+    for krok, kdo in enumerate(('pavel', 'eva', 'pavel')):
+        vm = VM(img, tmp)
+        vm.wait('Přihlaste se', 60)
+        check('relac' not in vm.screen(), 'pred prihlasenim se nic nenabizi')
+        vm.key('f12')
+        vm.type(f'{kdo}\nTajne123\n')
+        vm.wait('PŘIPRAVEN')
+        s = vm.screen()
+        if kdo == 'eva':
+            check('F6 obnoví' not in s, 'cizi relace se nenabizi', s)
+            vm.key('f6')
+            vm.wait('Není co obnovit')
+            vm.key('ret')
+            vm.type('echo eva\n')
+            vypni(vm, img)
+            continue
+        vm.wait('F6 obnoví')
+        vm.key('f6')
+        cekej(lambda: 'F6 obnoví' not in vm.screen(), 'obnoveni')
+        if krok:
+            break
+        vm.type('edit\n')
+        vm.wait('VKLÁDÁNÍ')
+        vm.type('text od Pavla')
+        time.sleep(1.7)
+        vm.key('f5')
+        vm.wait('Název souboru')
+        vm.type('NEULOZIT')
+        vypni(vm, img)                               # s otevrenym dialogem plati posledni stav pred nim
+    vm.wait('text od Pavla')
+    vm.wait('VKLÁDÁNÍ')
+    check('*Nový' in vm.screen(), 'vlastni relace po cizim prihlaseni', vm.screen())
+    vm.keys('f10')
+    vm.wait('Neuložené změny')
+    vm.keys('right', 'ret')
+    vm.wait('PŘIPRAVEN')
+    vm.type('user del eva\n')
+    vm.wait('Opravdu')
+    vm.key('ret')
+    vm.wait('současné heslo')
+    vm.type('Tajne123\n')
+    vm.wait('Účet smazán')
+    vm.type('cls\n')
+    check('1 soubor' in vm.cmd('dir \\system\\relace\\*.ses', 'soubor'), 'relace smazaneho uctu zmizela', vm.screen())
+    return vm
+
+
 def volny_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -1981,9 +2209,11 @@ def po_restartu(img, tmp):
 
 PARTS = [nastaveni, sprava, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
          jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
+         relace, relace_text, relace_ucty,
          server]
-TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text]
-AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po, autorun: autorun_po}
+TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]
+AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po, autorun: autorun_po, relace: relace_po,
+         relace_text: relace_text_po, relace_ucty: relace_ucty_po}
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()

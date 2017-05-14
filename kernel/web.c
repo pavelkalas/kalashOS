@@ -471,6 +471,18 @@ const char *web_start(const char *path, int p, bool live, bool dirs)   /* NULL =
     return NULL;
 }
 
+void web_session(Ses *s, char *lost, int size)
+{
+    char path[PATHMAX];
+    int was = ses_int(s, running, 0, 1), p = ses_int(s, port, 1, 65535);
+    bool live = ses_int(s, reload, 0, 1), dirs = ses_int(s, listing, 0, 1);
+    strlcpy(path, root, sizeof path);
+    ses_str(s, path, sizeof path);
+    if (!s->load || !was || running) return;
+    const char *e = web_start(path, p, live, dirs);
+    if (e) snprintf(lost + strlen(lost), size - strlen(lost), "HTTP server se nespustil: %s\n", e);
+}
+
 /* adresa pro prohlizec na PC, pokud spousteci skript presmeroval port */
 bool web_pc_url(char *b, int size)
 {

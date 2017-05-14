@@ -600,3 +600,17 @@ void doc_draw(int x, int y, int w, int rows, bool focus)        /* vnitrek panel
     for (int r = nln - scroll; r < dh; r++) if (r >= 0) ui_scroll(SC_LINES + r, x + 1, y0 + r, w - 2, "", 0x07);
     if (overflow || scroll) v_text(x + w - 16, y0 - 1, " Ctrl+\x18\x19 posun ", 0x0E, overflow ? BL_HIDE : BL_NONE);
 }
+
+void doc_session(Ses *s)
+{
+    int now = ses_int(s, book, 0, NBOOK - 1);
+    for (book = 0; book < NBOOK; book++) {
+        int a = ses_int(s, sel, 0, 9999), t = ses_int(s, top, 0, 9999), r = ses_int(s, scroll, 0, 9999);
+        if (!s->load) continue;
+        if (a && a >= count()) a = t = r = 0;       /* navod se mezitim zmenil */
+        sel = a;
+        top = t;
+        scroll = r;
+    }
+    book = now;
+}

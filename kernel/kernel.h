@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "3.1"
+#define OS_VER  "3.2"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -204,6 +204,7 @@ void ui_full(Screen *s);                              /* program pres celou obra
 void ui_full_end(const Screen *s);
 void ui_push(void);
 void ui_pop(void);
+int  ui_windows(void);                                /* otevrenych dialogu */
 void ui_frame(int x, int y, int w, int h, u8 attr, const char *title, u8 title_attr, bool dbl);
 void ui_border(int x, int y, int w, int h, u8 attr, bool blink);
 /* zalozky "1 JMENO"; dlouhe jmeno roluje, slot = prvni z n slotu */
@@ -242,6 +243,8 @@ const char *auth_del(const char *name);
 const char *auth_passwd(const char *name);
 extern char auth_notice[100];            /* zprava po prihlaseni */
 
+typedef struct { u8 *b; u32 n, max; bool load, bad; } Ses;       /* relace: zapis, nebo cteni (load) */
+
 /* ---- programy ---- */
 void shell_run(bool safe) __attribute__((noreturn));
 void shell_exec(char *line);             /* provede radek jako z terminalu */
@@ -251,6 +254,7 @@ void shell_run_file(const char *path);   /* spusti .KS/.BAT na cele obrazovce a 
 enum { RL_INPUT, RL_SHELL, RL_PANE };    /* cteni vstupu, prikazu, prikazu v editoru */
 typedef struct { char b[LINE]; LineEd l; int hp, x; bool open, tab; } Line;     /* rozepsany radek */
 /* 0 Ctrl+C, 1 Enter, 2 Ctrl+Z, vetsi = klavesa pro okno okolo; radek pak zustane rozepsany */
+void line_init(Line *l);                 /* text zustane */
 void line_open(Line *l);
 int  line_edit(Line *l, int mode);
 void shell_prompt(void);
@@ -266,6 +270,7 @@ typedef struct Repl Repl;                /* KalashScript po radcich, promenne zu
 Repl *repl_new(void);                    /* NULL = dosla pamet */
 void repl_free(Repl *r);
 void repl_run(Repl *r, const char *src);
+void repl_session(Ses *s, Repl *r);       /* promenne a funkce */
 int  script_check(const char *src, char *msg, int size);    /* jen rozbor: 0, nebo radek s chybou */
 bool shell_cmd_info(int i, const char **name, const char **usage, const char **desc);
 
@@ -347,6 +352,23 @@ int  http_download(const char *url, const char *path, bool insecure, bool show);
 /* ---- pack.c: data ulozena za jadrem ---- */
 char *pack_get(const char *name, int *len);          /* text ukonceny nulou; NULL = neni */
 
+/* ---- session.c: obnoveni relace po startu ---- */
+int  ses_int(Ses *s, int v, int lo, int hi);     /* vrati v, pri cteni ulozene cislo v mezich */
+void ses_str(Ses *s, char *t, int size);
+int  ses_blob(Ses *s, void *p, int n, int max);  /* delka; vic nez max = chyba */
+void session_start(void);                /* po prihlaseni */
+void session_idle(u32 since);            /* ulozi stav, kdyz se od 'since' nepise */
+void session_now(void);
+void session_hold(bool on);              /* docasne neukladat (na obrazovce je neco jineho) */
+void session_push(char app);             /* spusten program K, E, M nebo S */
+void session_pop(void);
+bool session_available(void);
+void session_offer(void);
+bool session_load(void);
+bool session_resuming(void);
+void session_next(void);
+void session_forget(const char *user);
+
 /* ---- terms.c: zalozky terminalu ---- */
 #define MAXTERM 5
 typedef struct {
@@ -380,6 +402,10 @@ void terms_draw(TermSet *s);
 void terms_adopt(TermSet *s);                        /* prevezme, co uz na obrazovce je */
 int  terms_step(TermSet *s);                         /* jeden prikaz; 0, nebo klavesa pro okno okolo */
 void terms_run(TermSet *s, const char *path);        /* spusti soubor v aktivnim terminalu */
+void terms_session(Ses *s, TermSet *t, int w);       /* w = sirka okna ted */
+void terms_inside(TermSet *s, void (*f)(void));      /* f bezi jako prikaz z aktivniho terminalu */
+void terms_sync(void);                               /* prevezme obraz terminalu, ktery je prave v praci */
+void terms_cover(bool on);                           /* pres terminal se otevira program na celou obrazovku */
 void terms_go(TermSet *s, const char *dir, bool force);      /* slozka aktivniho; bez force jen kdyz si ji uzivatel nezmenil */
 
 /* ---- ksdoc.c: dokumentace vedle editoru ---- */
@@ -393,6 +419,13 @@ bool doc_find(const char *word, int len);            /* vybere heslo podle slova
 const char *doc_example(bool script);
 int  doc_lang(void);
 const char *doc_name(int book, int i);               /* i-te heslo, NULL = konec */
+void doc_session(Ses *s);
+void shell_session(Ses *s);
+int  shell_terms(void);
+void web_session(Ses *s, char *lost, int size);
+void kc_session(Ses *s);
+void edit_session(Ses *s, char *lost, int size);
+int  edit_count(void);                   /* otevrenych souboru */
 extern int script_error_line;            /* posledni chyba, 0 = zadna */
 extern bool script_stopped;              /* skript prerusil uzivatel (Ctrl+C) */
 bool edit_run(const char *path, bool readonly);      /* true = otevreno jako zalozka uz beziciho editoru */

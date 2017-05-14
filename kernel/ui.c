@@ -200,6 +200,7 @@ static int nfull;
 
 void ui_full(Screen *s)
 {
+    terms_cover(true);
     v_save(s);
     around[nfull].bar = ui_bar;
     around[nfull].hook = key_wait_hook;
@@ -217,6 +218,7 @@ void ui_full_end(const Screen *s)
     ui_bar = around[--nfull].bar;
     key_wait_hook = around[nfull].hook;
     kbd_full = around[nfull].keys;
+    terms_cover(false);
 }
 
 /* ---- okna ---- */
@@ -224,6 +226,7 @@ static Screen stack[6];
 static int depth;
 void ui_push(void) { v_save(&stack[depth++]); }
 void ui_pop(void)  { v_restore(&stack[--depth]); }
+int  ui_windows(void) { return depth; }
 
 void ui_frame(int x, int y, int w, int h, u8 a, const char *title, u8 ta, bool dbl)
 {

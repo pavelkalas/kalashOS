@@ -9,6 +9,7 @@ typedef struct { char dir[PATHMAX]; Ent f[MAXF]; int n, sel, top; } Panel;
 static Panel sets[2][2], *pan = sets[0];             /* druha sada pro vyber souboru z editoru */
 static bool picking;
 static int act;
+static char back[2][13];                             /* obnovena relace: vybrane polozky */
 
 static void load(Panel *p, const char *focus)
 {
@@ -171,12 +172,19 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
     ui_full(saved);
     ui_scroll_clear();
     v_cursor_show(false);
-    act = 0;
-    strlcpy(pan[0].dir, dir, PATHMAX);
     if (!pan[1].dir[0]) strlcpy(pan[1].dir, "\\", 2);
-    pan[0].sel = pan[0].top = 0;
-    load(&pan[0], NULL);
-    load(&pan[1], NULL);
+    if (!pick && session_resuming()) for (int i = 0; i < 2; i++) load(&pan[i], back[i]);
+    else {
+        act = 0;
+        strlcpy(pan[0].dir, dir, PATHMAX);
+        pan[0].sel = pan[0].top = 0;
+        load(&pan[0], NULL);
+        load(&pan[1], NULL);
+    }
+    if (!pick) {
+        session_push('K');
+        if (session_resuming()) { draw_all(); session_next(); v_cursor_show(false); reload(NULL); }
+    }
     for (;;) {
         draw_all();
         Panel *p = &pan[act];
@@ -262,6 +270,7 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
         }
     }
 out:
+    if (!pick) session_pop();
     active[pick] = false;
     picking = was;
     pan = old;
@@ -272,4 +281,22 @@ out:
 }
 
 void kc_run(void) { commander(fs_cwd, NULL); }
-bool kc_pick(const char *dir, char *path) { return commander(dir, path); }
+bool kc_pick(const char *dir, char *path)
+{
+    session_hold(true);
+    bool r = commander(dir, path);
+    session_hold(false);
+    return r;
+}
+
+void kc_session(Ses *s)
+{
+    act = ses_int(s, act, 0, 1);
+    for (int i = 0; i < 2; i++) {
+        Panel *p = &sets[0][i];
+        if (!s->load) strlcpy(back[i], p->n ? p->f[p->sel].name : "", 13);
+        ses_str(s, p->dir, PATHMAX);
+        ses_str(s, back[i], 13);
+        if (s->load) p->sel = p->top = 0;
+    }
+}

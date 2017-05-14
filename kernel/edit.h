@@ -72,3 +72,4 @@ const char *panel_hint(void);
 void panel_draw(int x, int y, int w, int h, bool focus);
 int  panel_key(int k);                  /* co ma editor udelat */
 const char *panel_word(void);
+void panel_session(Ses *s);

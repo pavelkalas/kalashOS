@@ -183,3 +183,16 @@ int panel_key(int k)
     else doc_key(k);
     return A_NONE;
 }
+
+void panel_session(Ses *s)
+{
+    panel = ses_int(s, panel, P_MENU, P_DOC);
+    row = ses_int(s, row, 0, NITEM - 1);
+    first = ses_int(s, first, 0, NITEM - 1);
+    list = ses_int(s, list, 0, 99);
+    wsel = ses_int(s, wsel, 0, 1 << 20);
+    wtop = ses_int(s, wtop, 0, 1 << 20);
+    ses_str(s, filter, sizeof filter);
+    if (!items[row].go) row = 0;
+    doc_session(s);
+}
