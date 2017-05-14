@@ -87,6 +87,10 @@ static const Entry docs[] = {
 { "Obrazovka", "fill", "fill(x, y, sirka, vyska, znak)", "x, y   levý horní roh od 0\nznak   jeden znak",
   "Vyplní obdélník znakem v aktuální barvě.",
   "cls()\ncolor(0x1F)\nfill(5, 2, 30, 5, \" \")\nput(8, 4, \"modrá plocha\")\ncolor()\n" },
+{ "Obrazovka", "frame", "frame(zapnout)", "zapnout   1 = kreslit potají, 0 = ukázat",
+  "Pro hry bez blikání: po frame(1) není kreslení vidět, frame(0) ukáže celý snímek najednou.",
+  "cls()\nfor i = 0 to 40 {\n    frame(1)\n    fill(0, 2, 60, 3, \" \")\n    put(i, 3, \"<o)))><\")\n    frame(0)\n    sleep(30)\n}\n" },
+
 { "Obrazovka", "progress", "progress(x, y, sirka, procenta)", "x, y       začátek pruhu\nprocenta   0 až 100",
   "Nakreslí ukazatel průběhu.",
   "cls()\nfor p = 0 to 100 step 5 {\n    progress(2, 3, 40, p)\n    sleep(20)\n}\n" },

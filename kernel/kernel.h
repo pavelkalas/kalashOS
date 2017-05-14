@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "3.2"
+#define OS_VER  "3.3"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -88,6 +88,7 @@ typedef struct { u16 cell[MAX_W * MAX_H]; u8 blink[MAX_W * MAX_H]; int cx, cy; b
 
 void v_init(int w, int h);
 void v_redraw(void);
+void v_hold(bool on);                   /* kreslit potaji; vypnuti ukaze cely snimek najednou */
 volatile u32 *v_pixels(int *w, int *h, u32 *black);
 void v_put(int x, int y, u8 ch, u8 attr, u8 blink);
 int  v_text(int x, int y, const char *s, u8 attr, u8 blink);   /* vraci x za textem */

@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 3.2
+KalashOS Enterprise Edition 3.3
 ===============================
 
 Rychlý start:
@@ -41,6 +41,7 @@ Skripty KalashScript (.KS):
 
   RUN                  přehled jazyka
   RUN SKRIPTY\HAD      spustit ukázku (had, hra)
+  RUN SKRIPTY\BLUDISTE 3D hra: šipky, mezera střílí, Esc konec
   RUN SKRIPTY\SIT      síťové nástroje; další: PISKVOR, UKOLY, HODINY
   EDIT MUJ.KS          napsat vlastní, F9 ho spustí v terminálu dole
   Ctrl+T               nový terminál, i červený KalashScript po řádcích

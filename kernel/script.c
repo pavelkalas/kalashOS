@@ -1053,6 +1053,8 @@ static V f_at(ARGS)
 }
 static u8 ink = 0x07;
 static V f_color(ARGS) { ink = n ? I(a, 0) : term_base; term_color(ink); return vnull(); }
+static V f_frame(ARGS) { (void)n; v_hold(I(a, 0)); return vnull(); }
+
 static V f_put(ARGS)                                /* bez posunu obrazovky, orizne se */
 {
     (void)n;
@@ -1990,7 +1992,7 @@ static V f_download(ARGS)                           /* vraci pocet bajtu */
 
 static const BI builtins[] = {
     { "print", 0, MAXARGS, f_print }, { "out", 0, MAXARGS, f_out }, { "cls", 0, 0, f_cls }, { "at", 2, 2, f_at },
-    { "color", 0, 1, f_color }, { "put", 3, 3, f_put }, { "box", 4, 5, f_box }, { "width", 0, 0, f_width },
+    { "color", 0, 1, f_color }, { "put", 3, 3, f_put }, { "frame", 1, 1, f_frame }, { "box", 4, 5, f_box }, { "width", 0, 0, f_width },
     { "height", 0, 0, f_height }, { "cursor", 1, 1, f_cursor }, { "input", 0, 1, f_input }, { "key", 0, 0, f_key },
     { "keyhit", 0, 0, f_keyhit }, { "sleep", 1, 1, f_sleep }, { "msg", 2, 2, f_msg }, { "ask", 2, 2, f_ask },
     { "len", 1, 1, f_len }, { "str", 1, 1, f_str }, { "int", 1, 1, f_int }, { "type", 1, 1, f_type },
@@ -2076,6 +2078,7 @@ int script_run(const char *path, int argc, char **argv)
     protected_run(argc, argv);
     S = st.up;
     pool = old;
+    v_hold(false);
     if (!S) v_cursor_show(true);
     term_color(term_base);
     return st.ended ? 0 : script_error_line;
@@ -2145,6 +2148,7 @@ void repl_run(Repl *r, const char *src)
         for (Node *n = st->all, *x; n; n = x) { x = n->all; drop(n->val); mfree(n); }
     S = st->up;
     pool = old;
+    v_hold(false);
     if (kbd_break) kbd_flush();
     kbd_break = false;
     term_color(term_base);

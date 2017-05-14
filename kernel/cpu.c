@@ -37,6 +37,7 @@ void cpu_init(void)
 
 static void panic(const Regs *r)
 {
+    v_hold(false);
     static const char *names[] = {
         "Dělení nulou", "Debug", "NMI", "Breakpoint", "Přetečení", "Meze pole",
         "Neplatná instrukce", "FPU není k dispozici", "Dvojitá chyba", "?", "Neplatný TSS",

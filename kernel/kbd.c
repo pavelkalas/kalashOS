@@ -173,6 +173,7 @@ int getkey(void)
     if (hook) key_wait_hook(true);
     u32 idle = ticks;
     static bool locked;
+    v_hold(false);                                  /* kdo ceka na klavesu, musi videt, co se nakreslilo */
     while (!kbd_hit()) {
         if (cfg.autolock && !locked && !ui_idle_hook && ticks - idle > (u32)cfg.autolock * 6000) {
             locked = true;                          /* necinnost: obrazovku po odemceni vrati auth_login() */

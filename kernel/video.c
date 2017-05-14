@@ -132,8 +132,11 @@ static void gfx_init(int w, int h)
     scr_h = h / 16;
 }
 
+static bool held;                               /* v_hold(): menit jen cell[], na obrazovku nic */
+
 static void flush(int i)
 {
+    if (held) return;
     u16 c = cell[i];
     if (phase && blinkm[i]) {
         u8 a = c >> 8;
@@ -238,6 +241,13 @@ void v_blink_tick(void)
 
 /* pristup primo k bodum pro uvodni obrazovku; NULL v textovem rezimu */
 volatile u32 *v_pixels(int *w, int *h, u32 *black) { *w = fb_w; *h = fb_h; *black = pal32[0]; return fb; }
+
+void v_hold(bool on)
+{
+    bool was = held;
+    held = on;
+    if (was && !on) for (int i = 0; i < N; i++) flush(i);
+}
 
 void v_redraw(void)                         /* znovu vykreslit vsechny znaky pres grafiku */
 {
