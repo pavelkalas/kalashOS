@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "3.4"
+#define OS_VER  "4.0"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -54,12 +54,13 @@ extern volatile u32 ticks;              /* 100 Hz */
 void cpu_init(void);
 u32  usec(void);                        /* mikrosekundy od startu (pretece po 71 min) */
 void irq_enable(int line);
-u32  pci_read(u32 addr);                /* sbernice 0: zarizeni << 11 | funkce << 8 | registr */
+u32  pci_read(u32 addr);                /* sbernice << 16 | zarizeni << 11 | funkce << 8 | registr */
 void pci_write(u32 addr, u32 v);
 void rtc_read(DateTime *t);
 void rtc_write(const DateTime *t);
 u32  mem_total_kb(void);
 u32  mem_used_kb(void);
+void cpu_sleep(u32 t);                  /* setiny sekundy */
 void cpu_idle(void);                    /* hlt, pocita se jako necinnost */
 int  cpu_load(int ago);                 /* zatizeni v % pred 'ago' sekundami (max 119) */
 /* co prozradil spousteci skript (fw_cfg v QEMU): port na PC -> port a adresa tady; 0 = nic */
@@ -89,7 +90,8 @@ typedef struct { u16 cell[MAX_W * MAX_H]; u8 blink[MAX_W * MAX_H]; int cx, cy; b
 void v_init(int w, int h);
 void v_redraw(void);
 void v_hold(bool on);                   /* kreslit potaji; vypnuti ukaze cely snimek najednou */
-volatile u32 *v_pixels(int *w, int *h, u32 *black);
+volatile u32 *v_pixels(int *w, int *h, int *stride, u32 *black);
+extern const char *v_kind;               /* cim se kresli */
 void v_put(int x, int y, u8 ch, u8 attr, u8 blink);
 int  v_text(int x, int y, const char *s, u8 attr, u8 blink);   /* vraci x za textem */
 void v_fill(int x, int y, int w, int h, u8 ch, u8 attr);
@@ -147,13 +149,68 @@ bool kbd_down(int k);                    /* je klavesa prave ted drzena? KEY_*, 
 u8   kbd_other(u8 c);
 void kbd_flush(void);
 
-/* ---- ata.c ---- */
-extern char ata_model[41];
-extern u32  ata_sectors, ata_rd, ata_wr;   /* velikost, prectene a zapsane sektory */
-bool ata_init(void);
-int  ata_read(u32 lba, u32 count, void *buf);    /* 0 = OK */
-int  ata_write(u32 lba, u32 count, const void *buf);
-int  ata_flush(void);
+/* ---- pci.c ---- */
+#define MAXPCI 64
+typedef struct { u32 a; u16 ven, dev, cls; u8 pi; } PciDev;     /* a = adresa pro pci_read() */
+extern PciDev pci[MAXPCI];
+extern int npci;
+void pci_init(void);
+u32  pci_bar(const PciDev *d, int i);
+u16  pci_port(const PciDev *d, int i);
+void pci_enable(const PciDev *d);
+
+/* ---- disk.c: vsechny disky a systemovy svazek ---- */
+#define MAXDISK 16
+typedef struct Disk Disk;
+struct Disk {
+    const char *bus;                     /* IDE, SATA, NVMe, VirtIO, SCSI, BIOS */
+    char model[41];
+    u32 sectors;                         /* po 512 B; 0xFFFFFFFF = 2 TB a vic */
+    u32 max;                             /* sektoru v jednom prenosu */
+    int (*rw)(Disk *d, u32 lba, u32 n, void *buf, bool wr);
+    int (*flush)(Disk *d);
+    int (*send)(Disk *d, const u8 *cdb, int clen, void *buf, u32 len, bool wr);     /* jen SCSI */
+    void *p, *q;                         /* zbytek patri ovladaci */
+    u32 a, b, c;
+    bool ext, dirty;
+};
+extern Disk disks[MAXDISK], *sys_disk;
+extern int  ndisks;
+extern u32  sys_base, sys_kernel;        /* zacatek svazku na disku, jadro od zacatku svazku */
+extern bool sys_media;                   /* bezi se z instalacniho media */
+extern u32  disk_rd, disk_wr;            /* prectene a zapsane sektory */
+void disk_init(void);
+int  disk_io(Disk *d, u32 lba, u32 n, void *buf, bool wr);      /* 0 = OK */
+int  disk_sync(Disk *d);
+char *disk_size(const Disk *d, char *b, int size);
+int  disk_read(u32 lba, u32 n, void *buf);           /* sektory systemoveho svazku */
+int  disk_write(u32 lba, u32 n, const void *buf);
+int  disk_flush(void);
+/* pro ovladace */
+void *dma_alloc(u32 size);
+Disk *disk_new(const char *bus, int (*rw)(Disk *, u32, u32, void *, bool), int (*flush)(Disk *));
+void disk_add(Disk *d, u32 sectors, u32 hi);
+bool disk_wait(volatile u32 *reg, u32 mask, u32 want, u32 limit);
+void ata_ident(Disk *d, const u16 *id);
+void scsi_probe(const char *bus, int (*send)(Disk *, const u8 *, int, void *, u32, bool), void *ctx, int target);
+void ata_init(void);
+void ahci_init(void);
+void nvme_init(void);
+void virtio_init(void);
+void lsi_init(void);
+void pvscsi_init(void);
+
+/* ---- bios.c ---- */
+extern u32 bios_mem_kb;
+void bios_init(void);
+int  bios_disks(Disk *out, int max);
+u32  bios_video(int *w, int *h, int *stride);
+void bios_apm_off(void);
+bool bios_shift(void);
+
+/* ---- install.c ---- */
+void install_run(void);
+void install_list(void);
 
 /* ---- fat.c ---- */
 enum { A_RO = 1, A_HID = 2, A_SYS = 4, A_VOL = 8, A_DIR = 16, A_ARC = 32 };
@@ -328,7 +385,7 @@ extern int  net_irq_line;
 bool net_init(void);
 bool net_present(void);
 bool net_link(void);
-void net_irq(void);
+bool net_irq(void);
 void net_poll(void);
 int  net_up(bool renew);                 /* ziska adresu z DHCP, kdyz ji jeste nemame */
 int  net_resolve(const char *host, u32 *ip);

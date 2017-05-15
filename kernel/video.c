@@ -4,7 +4,8 @@
 
 #define N (SCR_W * SCR_H)
 #define MAXN (MAX_W * MAX_H)
-static int fb_w, fb_h;
+static int fb_w, fb_h, fb_s;                /* rozmery a skutecna delka radku v bodech */
+const char *v_kind = "VGA";
 int scr_w = 80, scr_h = 25;
 static volatile u16 *const vram = (u16 *)0xB8000;
 u16 cell[MAXN], shown[MAXN];                 /* obsah; co je prave videt (cte i test) */
@@ -94,9 +95,9 @@ static void draw_cell(int i)
 {
     const u8 *g = font[shown[i] & 0xFF];
     u32 fg = pal32[shown[i] >> 8 & 15], bg = pal32[shown[i] >> 12];
-    volatile u32 *p = fb + (fb_h % 16 / 2 + i / scr_w * 16) * fb_w + i % scr_w * 8;
+    volatile u32 *p = fb + (fb_h % 16 / 2 + i / scr_w * 16) * fb_s + i % scr_w * 8;
     int from = cur_on && cur_vis && i == cur_y * scr_w + cur_x ? (cur_block ? 0 : 13) : 16;
-    for (int y = 0; y < 16; y++, p += fb_w) {
+    for (int y = 0; y < 16; y++, p += fb_s) {
         u8 bits = y >= from ? 0xFF : g[y];
         for (int x = 0; x < 8; x++) p[x] = bits & (0x80 >> x) ? fg : bg;
     }
@@ -105,15 +106,23 @@ static void draw_cell(int i)
 static u16 vbe(u16 reg) { outw(0x1CE, reg); return inw(0x1CF); }
 static void vbe_set(u16 reg, u16 v) { outw(0x1CE, reg); outw(0x1CF, v); }
 
-static void gfx_init(int w, int h)
+static void gfx_start(u32 base, int w, int h, int stride)
+{
+    fb_w = w;
+    fb_h = h;
+    fb_s = stride;
+    fb = (u32 *)base;
+    for (int i = 0; i < stride * h; i++) fb[i] = 0;
+    scr_w = w / 8;
+    scr_h = h / 16;
+}
+
+static void gfx_bochs(int w, int h)                 /* QEMU, Bochs, VirtualBox: libovolne rozliseni */
 {
     u16 id = vbe(0);
     u32 base = 0;
-    if (id < 0xB0C2 || id > 0xB0CF) return;         /* karta bez Bochs VBE => zustat v textu */
-    for (u32 dev = 0; dev < 32 && !base; dev++) {
-        u32 a = dev << 11;
-        if (pci_read(a) != 0xFFFFFFFF && pci_read(a + 8) >> 24 == 3) base = pci_read(a + 0x10) & ~15u;
-    }
+    if (id < 0xB0C2 || id > 0xB0CF) return;
+    for (int i = 0; i < npci && !base; i++) if (pci[i].cls >> 8 == 3) base = pci_bar(&pci[i], 0);
     if (!base) return;
     vbe_set(4, 0);
     vbe_set(1, w);
@@ -121,15 +130,23 @@ static void gfx_init(int w, int h)
     vbe_set(3, 32);
     vbe_set(4, 0x41);                               /* zapnout, linearni framebuffer */
     if (vbe(1) != w || vbe(2) != h || vbe(3) != 32) {
-        if (w != 1024 || h != 768) gfx_init(1024, 768); else vbe_set(4, 0);
+        if (w != 1024 || h != 768) gfx_bochs(1024, 768); else vbe_set(4, 0);
         return;
     }
-    fb_w = w;
-    fb_h = h;
-    fb = (u32 *)base;
-    for (int i = 0; i < w * h; i++) fb[i] = 0;
-    scr_w = w / 8;
-    scr_h = h / 16;
+    gfx_start(base, w, h, w);
+    v_kind = "Bochs VBE";
+}
+
+static void gfx_init(int w, int h)
+{
+    int s;
+    fb = NULL;
+    gfx_bochs(w, h);
+    if (fb) return;
+    u32 base = bios_video(&w, &h, &s);              /* skutecne karty: VESA BIOS; kdyz neumi ani to, zustane text */
+    if (!base) { scr_w = 80; scr_h = 25; return; }
+    gfx_start(base, w, h, s);
+    v_kind = "VESA BIOS";
 }
 
 static bool held;                               /* v_hold(): menit jen cell[], na obrazovku nic */
@@ -240,7 +257,7 @@ void v_blink_tick(void)
 }
 
 /* pristup primo k bodum pro uvodni obrazovku; NULL v textovem rezimu */
-volatile u32 *v_pixels(int *w, int *h, u32 *black) { *w = fb_w; *h = fb_h; *black = pal32[0]; return fb; }
+volatile u32 *v_pixels(int *w, int *h, int *stride, u32 *black) { *w = fb_w; *h = fb_h; *stride = fb_s; *black = pal32[0]; return fb; }
 
 void v_hold(bool on)
 {

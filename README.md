@@ -2,7 +2,7 @@
 
 Malý operační systém ve stylu MS-DOS pro x86 PC. Bootuje z vlastního zavaděče,
 běží v 32bitovém chráněném režimu ve volitelném rozlišení (výchozí 1024×768, 128×48 znaků), ukládá
-soubory na skutečný disk FAT16, umí na internet (ping, http i https) a má vlastní HTTP server. Na kartě bez Bochs VBE zůstane v textovém režimu 80×25.
+soubory na skutečný disk FAT16, umí na internet (ping, http i https) a má vlastní HTTP server. Na kartě bez Bochs VBE použije VESA BIOS, a když ani to nejde, textový režim 80×25.
 
 ## Spuštění
 
@@ -12,6 +12,7 @@ Ve Windows stačí `run.bat`. Ve WSL/Linuxu:
     make run        # sestaví a spustí v QEMU
     make test       # automatický test v QEMU
     make samples    # doplní ukázkové skripty na existující disk (KalashOS nesmí běžet)
+    make usb        # kalashos-usb.img, instalační obraz na flashku
     make newdisk    # nový prázdný disk (SMAŽE soubory uložené v KalashOS)
 
 Disk je soubor `kalashos.img`. Nový build v něm vymění jen zavaděč a kernel,
@@ -27,11 +28,32 @@ uložené soubory zůstanou.
 | Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor |
 | Všude | F12 klávesnice CZ/US |
 
-Příkazy: `DIR CD MD RD COPY XCOPY MOVE REN DEL DELTREE TYPE MORE EDIT TOUCH FIND
+Příkazy: `DISKS INSTALL DIR CD MD RD COPY XCOPY MOVE REN DEL DELTREE TYPE MORE EDIT TOUCH FIND
 TREE ATTRIB ECHO CLS COLOR DATE TIME KEYB MEM VOL VER KC PAUSE CALL RUN SYSMON LOG
 USER PASSWD LOCK SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
 Podrobnosti vypíše `HELP příkaz`. Fungují masky (`*.TXT`), přesměrování (`>`, `>>`, `| MORE`)
 a dávky `.BAT` s parametry `%1`–`%9`; po startu se spustí `AUTOEXEC.BAT`.
+
+## Instalace na skutečný disk
+
+`make usb` vyrobí `kalashos-usb.img`. Zapište ho na flashku (Rufus v režimu DD, balenaEtcher nebo `dd`)
+a počítač z ní spusťte. Systém nabídne instalaci; později ji spustí příkaz `INSTALL`, funguje i mezi
+disky virtuálního počítače. **Instalace smaže celý vybraný disk**, i Windows. Nejdřív proto ukáže, co na něm je,
+a chce napsat `SMAZAT`. Když už na disku KalashOS je, umí vyměnit jen systém a soubory nechat.
+
+Disk dostane MBR a jeden oddíl FAT16 (nejvýš 2 GB), zkopíruje se systém i všechny soubory z C:. Každý zápis
+se hned přečte zpátky a porovná. `DISKS` vypíše disky a co na nich je. Vlastní ovladače jsou pro:
+
+| Rozhraní | Řadiče |
+|---|---|
+| IDE | všechny kanály, i řadiče na nestandardních portech |
+| SATA | AHCI |
+| NVMe | SSD M.2 a PCIe |
+| VirtIO | virtio-blk, virtio-scsi, staré i nové rozhraní |
+| SCSI | LSI/Symbios 53C8xx, VMware PVSCSI |
+
+Ostatní (flashky, karty RAID, SAS a starší SCSI) obslouží BIOS. Podržený Shift při startu
+vypne vlastní ovladače a všechno půjde přes BIOS.
 
 ## Nastavení a start
 

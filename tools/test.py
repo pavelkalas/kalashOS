@@ -14,13 +14,13 @@ NAMES = {' ': 'spc', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'brac
 
 
 class VM:
-    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=()):
+    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None):
         self.tmp = tmp
         self.w, self.h = size if vga == 'std' else (80, 25)
         sock = os.path.join(tmp, 'qmp')
         if os.path.exists(sock):
             os.unlink(sock)
-        self.p = subprocess.Popen(['qemu-system-i386', '-m', '64', '-drive', f'file={img},format=raw,if=ide',
+        self.p = subprocess.Popen(['qemu-system-i386', '-m', '64', *(disk or ('-drive', f'file={img},format=raw,if=ide')),
                                    '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', 'e1000,netdev=n0', '-display', 'none',
                                    '-vga', vga, '-no-reboot', *extra,
                                    '-qmp', f'unix:{sock},server,nowait'])
@@ -376,7 +376,7 @@ def commander(vm):
     check('11.11.2030' in vm.cmd('date 11.11.2030') and '18:0' in vm.cmd('time 18:05'), 'nastaveni data a casu')
     check('Neplatné' in vm.cmd('date 31.2.2030'), 'neplatne datum')
     s = vm.cmd('mem')
-    check('65 5' in s, 'MEM', s)
+    check('65 0' in s, 'MEM', s)
 
     # Kalash Commander
     vm.key('f2')
@@ -2246,7 +2246,120 @@ def po_restartu(img, tmp):
     return vm
 
 
-PARTS = [nastaveni, sprava, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
+# ---- instalace na disk: kazdy radic zvlast, start z "flashky" a pak jen z ciloveho disku ----
+RADICE = {
+    'ide': ('IDE', ['-device', 'ide-hd,drive=t,bus=ide.0,unit=1,bootindex=2']),
+    'sata': ('SATA', ['-device', 'ahci,id=s', '-device', 'ide-hd,drive=t,bus=s.0,bootindex=2']),
+    'nvme': ('NVMe', ['-device', 'nvme,drive=t,serial=x1,bootindex=2']),
+    'virtio-blk': ('VirtIO', ['-device', 'virtio-blk-pci,drive=t,bootindex=2']),
+    'virtio-blk stary': ('VirtIO', ['-device', 'virtio-blk-pci,drive=t,bootindex=2,disable-modern=on']),
+    'virtio-scsi': ('VirtIO', ['-device', 'virtio-scsi-pci,id=s', '-device', 'scsi-hd,drive=t,bus=s.0,scsi-id=3,bootindex=2']),
+    'lsi': ('SCSI', ['-device', 'lsi53c895a,id=s', '-device', 'scsi-hd,drive=t,bus=s.0,scsi-id=2,bootindex=2']),
+    'pvscsi': ('SCSI', ['-device', 'pvscsi,id=s', '-device', 'scsi-hd,drive=t,bus=s.0,bootindex=2']),
+    'megasas': ('BIOS', ['-device', 'megasas,id=s', '-device', 'scsi-hd,drive=t,bus=s.0,bootindex=2']),
+    'am53c974': ('BIOS', ['-device', 'am53c974,id=s', '-device', 'scsi-hd,drive=t,bus=s.0,bootindex=2']),
+    'usb': ('BIOS', ['-device', 'usb-ehci,id=s', '-device', 'usb-storage,drive=t,bus=s.0,bootindex=2']),
+}
+
+
+def flashka(tmp):
+    img = os.path.join(tmp, 'usb.img')
+    b = os.path.dirname(KERNEL)
+    subprocess.run(['sh', HERE + '/mkusb.sh', BOOT, b + '/mbr.bin', KERNEL, img], check=True, stdout=subprocess.DEVNULL)
+    return img
+
+
+def z_flashky(usb, tmp, cil):
+    return VM(usb, tmp, disk=['-drive', f'file={usb},format=raw,if=none,id=f', '-device', 'qemu-xhci,id=fx',
+                              '-device', 'usb-storage,drive=f,bus=fx.0,bootindex=1', *cil])
+
+
+def zkus_instalaci(name, shot=None):
+    sbernice, args = RADICE[name]
+    with tempfile.TemporaryDirectory() as tmp:
+        usb, t = flashka(tmp), os.path.join(tmp, 'cil.img')
+        subprocess.run(['truncate', '-s', '300M', t], check=True)
+        if name in ('sata', 'usb'):                     # na disku uz neco je, treba Windows s GPT
+            subprocess.run(['sfdisk', '-q', t], input='label: gpt\nsize=100M, type=uefi, name="EFI systém"\nname="Windows"\n', text=True, check=True)
+        cil = ['-drive', f'file={t},format=raw,if=none,id=t', *args]
+        vm = z_flashky(usb, tmp, cil)
+        try:
+            vm.wait('Jen vyzkoušet', 60)
+            vm.key('ret')
+            s = vm.wait('Na který disk')
+            check(f' {sbernice} ' in s and '300 MB' in s, f'{name}: disk nalezen jako {sbernice}', s)
+            vm.key('ret')
+            s = vm.wait('NENÁVRATNĚ')
+            if name in ('sata', 'usb'):
+                check('100 MB EFI systém' in s and 'Windows' in s, name + ': varovani ukaze oddily GPT', s)
+            if shot:
+                vm.shot(shot)
+            vm.keys('right', 'ret')
+            vm.wait('napište SMAZAT')
+            vm.type('smazat\n')
+            vm.wait('Vytáhněte', 60)
+            vm.p.kill()
+            vm.p.wait()
+            v = os.path.join(tmp, 'svazek')
+            subprocess.run(['dd', f'if={t}', f'of={v}', 'bs=1M', 'skip=1', 'status=none'], check=True)
+            r = subprocess.run(['fsck.fat', '-n', v], capture_output=True, text=True)
+            check(r.returncode == 0, name + ': fsck.fat bez chyb', r.stdout + r.stderr)
+            vm = VM(t, tmp, disk=cil)
+            vm.wait('Vítejte!', 60)
+            vm.wait('PŘIPRAVEN')
+            vm.key('f12')
+            check(f'({sbernice})' in vm.cmd('vol'), name + ': nainstalovany system nastartoval', vm.screen())
+            check('HAD' in vm.cmd('dir skripty'), name + ': soubory jsou zkopirovane')
+            vm.type('echo zapsano > novy.txt\n')
+            vm.wait('PŘIPRAVEN')
+            check('\nzapsano' in vm.cmd('type novy.txt', '\nzapsano'), name + ': zapis')
+            vm.type('exit\n')
+            check(vm.p.wait(timeout=15) == 0, name + ': vypnuti pres ACPI')
+            check(b'zapsano' in mt('mtype', '-i', t + '@@1M', '::/NOVY.TXT'), name + ': soubor je na disku')
+            if name in ('sata', 'usb'):                 # aktualizace necha soubory byt
+                vm = z_flashky(usb, tmp, cil)
+                vm.wait('Jen vyzkoušet', 60)
+                vm.key('ret')
+                vm.wait('Na který disk')
+                vm.key('ret')
+                vm.wait('Aktualizovat')
+                vm.key('ret')
+                vm.wait('Vytáhněte', 60)
+                vm.key('ret')                           # Restartovat; -no-reboot VM ukonci
+                check(vm.p.wait(timeout=15) == 0, name + ': aktualizace a restart')
+                check(b'zapsano' in mt('mtype', '-i', t + '@@1M', '::/NOVY.TXT'), name + ': soubory aktualizaci prezily')
+        except Exception:
+            if vm.p.poll() is None:
+                vm.shot('chyba-instalace-' + name.replace(' ', '-'))
+            raise
+        finally:
+            if vm.p.poll() is None:
+                vm.p.kill()
+                vm.p.wait()
+
+
+def instalace(vm):
+    vm.key('f12')
+    check('běží z něj systém' in vm.cmd('disks'), 'DISKS', vm.screen())
+    vm.type('install\n')
+    vm.wait('žádný jiný není')
+    vm.key('ret')
+    vm.wait('PŘIPRAVEN')
+    for n in ('ide', 'nvme', 'virtio-blk', 'lsi'):
+        zkus_instalaci(n, '30-instalace' if n == 'nvme' else None)
+
+
+def instalace2(vm):
+    for n in ('sata', 'virtio-blk stary', 'pvscsi'):
+        zkus_instalaci(n, '31-instalace-gpt' if n == 'sata' else None)
+
+
+def instalace3(vm):
+    for n in ('usb', 'megasas', 'virtio-scsi', 'am53c974'):
+        zkus_instalaci(n)
+
+
+PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
          jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
          server]

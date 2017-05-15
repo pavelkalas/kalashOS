@@ -552,9 +552,12 @@ static void c_vol(Args *a)
 {
     (void)a;
     char n1[16], n2[16];
-    kprintf(" Svazek v jednotce C je %s\n Disk:    %s\n Systém:  FAT16\n", fs_label, ata_model);
+    kprintf(" Svazek v jednotce C je %s\n Disk:    %s (%s)\n Systém:  FAT16\n", fs_label, sys_disk ? sys_disk->model : "žádný", sys_disk ? sys_disk->bus : "-");
     kprintf(" Celkem:  %14s bajtů\n Volno:   %14s bajtů\n", fmt_num(fs_total(), n1), fmt_num(fs_free(), n2));
 }
+
+static void c_disks(Args *a) { (void)a; install_list(); }
+static void c_install(Args *a) { (void)a; install_run(); }
 
 static void c_mem(Args *a)
 {
@@ -851,6 +854,7 @@ const Cmd cmds[] = {
     { "DEL", "ERASE", "DEL soubor|maska [/Y]", "Smaže soubory", c_del },
     { "DELTREE", "", "DELTREE adresář", "Smaže adresář i s obsahem", c_deltree },
     { "DMESG", "", "DMESG [| MORE]", "Záznam ze startu", c_dmesg },
+    { "DISKS", "", "DISKS", "Disky v počítači a co na nich je", c_disks },
     { "DIR", "LS", "DIR [cesta|maska] [/W široký] [/P po stránkách] [/B jen názvy]", "Výpis adresáře", c_dir },
     { "ECHO", "", "ECHO text | ON | OFF    ECHO text > soubor", "Vypíše text", c_echo },
     { "EDIT", "", "EDIT [soubor] [/R jen pro čtení]", "Textový editor", c_edit },
@@ -858,6 +862,7 @@ const Cmd cmds[] = {
     { "FIND", "", "FIND \"text\" soubor|maska [/C rozlišovat velikost]", "Hledá text v souborech", c_find },
     { "GET", "WGET", "GET adresa [soubor] [/S jen vypsat] [/Y přepsat] [/K neověřovat certifikát]", "Stáhne z http/https", c_get },
     { "HELP", "?", "HELP [příkaz]", "Nápověda", c_help },
+    { "INSTALL", "", "INSTALL", "Nainstaluje KalashOS na disk počítače", c_install },
     { "KC", "FM", "KC", "Kalash Commander", c_kc },
     { "KEYB", "", "KEYB [CZ|US]", "Rozložení klávesnice", c_keyb },
     { "LOCK", "", "LOCK", "Zamkne stanici", c_lock },
@@ -1306,6 +1311,8 @@ void shell_run(bool safe)
     if (auth_notice[0]) kerr("%s\n", auth_notice);
     session_start();
     session_offer();
+    if (sys_media && !safe && ui_ask("Instalační médium", "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
+                                     "Později ho nainstaluje příkaz INSTALL.", "Nainstalovat|Jen vyzkoušet", false) == 0) install_run();
     echo_on = true;
     kbd_break = false;
     terms_adopt(m);                                 /* vypis ze startu patri prvnimu terminalu */

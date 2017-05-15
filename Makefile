@@ -5,7 +5,7 @@ B        := build
 CFLAGS   := -m32 -march=i486 -std=gnu11 -Os -ffreestanding -funsigned-char \
             -finput-charset=UTF-8 -fexec-charset=CP852 -fno-pic -fno-stack-protector \
             -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
-            -fcf-protection=none -Wall -Wextra -Wno-format-security
+            -fcf-protection=none -fno-strict-aliasing -Wall -Wextra -Wno-format-security
 # BearSSL: bez instrukci SSE/AES-NI (kernel je nezapina) a bez sluzeb OS
 SSLDIR   := third_party/bearssl
 SSLFLAGS := -Ithird_party/shim -I$(SSLDIR)/inc -I$(SSLDIR)/src -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 \
@@ -13,7 +13,7 @@ SSLFLAGS := -Ithird_party/shim -I$(SSLDIR)/inc -I$(SSLDIR)/src -DBR_AES_X86NI=0 
 SSLOBJS  := $(patsubst $(SSLDIR)/src/%.c,$(B)/ssl/%.o,$(filter-out %/sysrng.c,$(shell find $(SSLDIR)/src -name '*.c')))
 OBJS     := $(B)/entry.o $(patsubst kernel/%.c,$(B)/%.o,$(wildcard kernel/*.c))
 
-.PHONY: all run test clean newdisk samples
+.PHONY: all run test clean newdisk samples usb
 
 all: $(IMG)
 
@@ -23,7 +23,13 @@ $(B):
 $(B)/boot.bin: boot/boot.asm $(B)/kernel.bin | $(B)
 	nasm -f bin -dKSECT=$$(( ($$(stat -c %s $(B)/kernel.bin) + 511) / 512 )) $< -o $@
 
-$(B)/entry.o: kernel/entry.asm | $(B)
+$(B)/real.bin: kernel/real.asm | $(B)
+	nasm -f bin $< -o $@
+
+$(B)/mbr.bin: boot/mbr.asm | $(B)
+	nasm -f bin $< -o $@
+
+$(B)/entry.o: kernel/entry.asm $(B)/real.bin $(B)/mbr.bin | $(B)
 	nasm -f elf32 $< -o $@
 
 $(B)/%.o: kernel/%.c kernel/kernel.h kernel/edit.h Makefile | $(B)
@@ -56,6 +62,11 @@ $(IMG): $(B)/boot.bin $(B)/kernel.bin $(B)/data.pak tools/mkimg.sh
 
 run: $(IMG)
 	sh tools/run.sh $(IMG)
+
+# Instalacni obraz na flashku; po startu nabidne instalaci na disk pocitace
+usb: kalashos-usb.img
+kalashos-usb.img: $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $(B)/data.pak tools/mkusb.sh tools/addfiles.sh $(wildcard disk/* disk/*/*)
+	sh tools/mkusb.sh $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $@
 
 test: $(IMG)
 	python3 tools/test.py $(B)/boot.bin $(B)/kernel.bin

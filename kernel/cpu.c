@@ -2,6 +2,7 @@
 #include "kernel.h"
 
 volatile u32 ticks;
+u8 bios_mask[2];                            /* masky preruseni, jak je nechal BIOS (bios.c) */
 static volatile bool idling;
 static volatile u8 load_hist[120];
 static volatile u32 load_pos;
@@ -11,6 +12,7 @@ static struct { u16 lo, sel; u8 zero, type; u16 hi; } __attribute__((packed)) id
 
 static void pic_init(void)
 {
+    bios_mask[0] = inb(0x21); bios_mask[1] = inb(0xA1);
     outb(0x20, 0x11); outb(0xA0, 0x11);
     outb(0x21, 0x20); outb(0xA1, 0x28);     /* IRQ0-15 -> INT 0x20-0x2F */
     outb(0x21, 4);    outb(0xA1, 2);
@@ -98,6 +100,8 @@ void cpu_idle(void)
     idling = false;
 }
 
+void cpu_sleep(u32 t) { for (u32 s = ticks; ticks - s < t; ) cpu_idle(); }
+
 int cpu_load(int ago) { return load_hist[(load_pos + 120 - ago) % 120]; }
 
 void isr_handler(Regs *r)
@@ -105,7 +109,14 @@ void isr_handler(Regs *r)
     if (r->num < 32) panic(r);
     if (r->num == 0x20) timer_tick();
     else if (r->num == 0x21) kbd_irq();
-    else if ((int)r->num == 0x20 + net_irq_line) net_irq();
+    else if ((int)r->num == 0x20 + net_irq_line) {
+        static int alien;                           /* na sdilene lince vola nekdo, koho neobsluhujeme: vypnout ji, */
+        if (net_irq()) alien = 0;                   /* sit se stejne kontroluje i v ui_idle() */
+        else if (++alien > 2000) {
+            int l = net_irq_line, port = l < 8 ? 0x21 : 0xA1;
+            outb(port, inb(port) | 1 << (l & 7));
+        }
+    }
     if (r->num >= 0x28) outb(0xA0, 0x20);
     outb(0x20, 0x20);
 }
@@ -147,6 +158,7 @@ void rtc_write(const DateTime *t)
 
 u32 mem_total_kb(void)
 {
+    if (bios_mem_kb) return bios_mem_kb;
     u32 hi = cmos_get(0x34) | cmos_get(0x35) << 8;     /* 64KB bloky nad 16 MB */
     if (hi) return 16384 + hi * 64;
     return 1024 + (cmos_get(0x30) | cmos_get(0x31) << 8);
@@ -208,9 +220,54 @@ void reboot(void)
     for (;;) __asm__ volatile("hlt");
 }
 
+/* Vypnuti pres ACPI: v tabulce FADT jsou porty, v DSDT objekt _S5_ s hodnotou pro vypnuto */
+static const u8 *acpi_find(const u8 *from, u32 len)
+{
+    for (const u8 *p = from; p < from + len; p += 16) {
+        u8 sum = 0;
+        if (memcmp(p, "RSD PTR ", 8)) continue;
+        for (int i = 0; i < 20; i++) sum += p[i];
+        if (!sum) return p;
+    }
+    return NULL;
+}
+
+static void acpi_off(void)
+{
+#define U32(p) (*(const u32 *)(p))
+    const u8 *ebda = (const u8 *)0x40E, *f = NULL;
+    __asm__("" : "+r"(ebda));
+    const u8 *r = acpi_find((const u8 *)((u32)*(const u16 *)ebda << 4), 1024);
+    if (!r) r = acpi_find((const u8 *)0xE0000, 0x20000);
+    if (!r || !U32(r + 16)) return;
+    const u8 *t = (const u8 *)U32(r + 16);
+    for (u32 i = 36; i + 4 <= U32(t + 4); i += 4) if (!memcmp((const u8 *)U32(t + i), "FACP", 4)) f = (const u8 *)U32(t + i);
+    if (!f) return;
+    const u8 *d = (const u8 *)U32(f + 40), *s = NULL;
+    u32 len = U32(d + 4);
+    for (u32 i = 36; i + 20 < len && !s; i++) if (!memcmp(d + i, "_S5_", 4) && d[i + 4] == 0x12) s = d + i + 5;
+    if (!s) return;
+    s += (*s >> 6) + 2;                             /* delka a pocet prvku */
+    int v[2];
+    for (int i = 0; i < 2; i++) { if (*s == 0x0A) s++; v[i] = *s++; }
+    u16 a = U32(f + 64), b = U32(f + 68), smi = U32(f + 48);
+    if (!a) return;
+    if (!(inw(a) & 1) && smi && f[52]) {            /* prepnout pocitac do rezimu ACPI */
+        outb(smi, f[52]);
+        for (int i = 0; i < 300 && !(inw(a) & 1); i++) cpu_sleep(1);
+    }
+    outw(a, (inw(a) & 0x203) | v[0] << 10 | 1 << 13);
+    if (b) outw(b, (inw(b) & 0x203) | v[1] << 10 | 1 << 13);
+    cpu_sleep(50);
+#undef U32
+}
+
 void poweroff(void)
 {
     session_now();
+    disk_flush();
+    acpi_off();
+    bios_apm_off();
     outw(0x604, 0x2000);                    /* QEMU */
     outw(0xB004, 0x2000);                   /* Bochs / stare QEMU */
     outw(0x4004, 0x3400);                   /* VirtualBox */

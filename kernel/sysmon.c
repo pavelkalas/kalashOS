@@ -49,8 +49,8 @@ static void refresh(void)
     row(3, "Uživatel", auth_user);
     snprintf(b, sizeof b, "%ud %02u:%02u:%02u", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60);
     row(4, "Běží", b);
-    row(5, "Čteno", (snprintf(b, sizeof b, "%s KB", fmt_num(ata_rd / 2, n)), b));
-    row(6, "Zapsáno", (snprintf(b, sizeof b, "%s KB", fmt_num(ata_wr / 2, n)), b));
+    row(5, "Čteno", (snprintf(b, sizeof b, "%s KB", fmt_num(disk_rd / 2, n)), b));
+    row(6, "Zapsáno", (snprintf(b, sizeof b, "%s KB", fmt_num(disk_wr / 2, n)), b));
     row(7, "Klávesy", fmt_num(kbd_count, n));
     row(8, "Přihlášení", auth_enabled() ? "zapnuto" : "vypnuto");
     row(9, "Síť", !net_present() ? "bez karty" : net.ip ? net_ipstr(net.ip, b) : "nepoužita");

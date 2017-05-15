@@ -53,7 +53,7 @@ void klog_print(void)                               /* prikaz DMESG */
 
 /* ---- uvodni obrazovka ---- */
 static volatile u32 *fb;
-static int fw, fh, lx, ly, sx, sy;
+static int fw, fh, fs, lx, ly, sx, sy;
 static u32 bg;
 static bool splash, key_safe, key_log;
 static u32 splash_from, frame_last;
@@ -71,7 +71,7 @@ static void logo(int alpha)                         /* alpha 0-256 */
         int v = logo_rle[i] >> 4;
         for (int n = (logo_rle[i] & 15) + 1; n; n--) {
             u32 c = x < LOGO_TEXT ? blend(0x5CD6F5, 0x2A5BD7, (x + y) * 256 / (LOGO_TEXT + LOGO_H)) : x < LOGO_OS ? 0xF1F4FA : 0x6FC9F2;
-            fb[(ly + y) * fw + lx + x] = blend(bg, c, v * alpha / 15);
+            fb[(ly + y) * fs + lx + x] = blend(bg, c, v * alpha / 15);
             if (++x == LOGO_W) { x = 0; y++; }
         }
     }
@@ -102,7 +102,7 @@ static void spinner(u32 t, int alpha)               /* sest tecek po kruznici, d
                 img[y * SPIN + x] = blend(img[y * SPIN + x], 0xDCE6F5, (cov > 16 ? 16 : cov) * alpha / 16);
             }
     }
-    for (int y = 0; y < SPIN; y++) for (int x = 0; x < SPIN; x++) fb[(sy + y) * fw + sx + x] = img[y * SPIN + x];
+    for (int y = 0; y < SPIN; y++) for (int x = 0; x < SPIN; x++) fb[(sy + y) * fs + sx + x] = img[y * SPIN + x];
 }
 
 static void frame(void)                             /* vola i ui_idle(), takze se toci i pri cekani na sit */
@@ -121,7 +121,7 @@ static void frame(void)                             /* vola i ui_idle(), takze s
 
 static void splash_begin(void)
 {
-    fb = v_pixels(&fw, &fh, &bg);
+    fb = v_pixels(&fw, &fh, &fs, &bg);
     if (!fb) { verbose = true; log_draw(); return; }        /* textovy rezim: rovnou vypis */
     lx = (fw - LOGO_W) / 2;
     ly = fh * 2 / 5 - LOGO_H / 2;
@@ -169,15 +169,15 @@ static void probe_cpu(void)
 
 static void probe_pci(void)
 {
-    static const struct { u16 cls; const char *name; } t[] = { { 0x0101, "řadič IDE" }, { 0x0106, "řadič SATA" }, { 0x0200, "síťová karta Ethernet" },
+    static const struct { u16 cls; const char *name; } t[] = { { 0x0100, "řadič SCSI" }, { 0x0101, "řadič IDE" }, { 0x0104, "řadič RAID" }, { 0x0106, "řadič SATA" }, { 0x0107, "řadič SAS" },
+        { 0x0108, "řadič NVMe" }, { 0x0180, "řadič disků" }, { 0x0200, "síťová karta Ethernet" },
         { 0x0300, "grafická karta VGA" }, { 0x0401, "zvuková karta" }, { 0x0600, "most procesoru" }, { 0x0601, "most ISA" }, { 0x0604, "most PCI" },
         { 0x0680, "systémový most" }, { 0x0C03, "řadič USB" }, { 0x0C05, "sběrnice SMBus" } };
-    for (u32 df = 0; df < 256; df++) {
-        u32 id = pci_read(df << 8), cls = pci_read(df << 8 | 8) >> 16;
-        if ((id & 0xFFFF) == 0xFFFF || !id) continue;
+    for (int k = 0; k < npci; k++) {
+        const PciDev *d = &pci[k];
         const char *n = "zařízení";
-        for (unsigned i = 0; i < sizeof t / sizeof *t; i++) if (t[i].cls == cls) n = t[i].name;
-        klog("pci: 00:%02X.%u  %04X:%04X  %s", df >> 3, df & 7, id & 0xFFFF, id >> 16, n);
+        for (unsigned i = 0; i < sizeof t / sizeof *t; i++) if (t[i].cls == d->cls) n = t[i].name;
+        klog("pci: %02X:%02X.%u  %04X:%04X  %s", d->a >> 16, d->a >> 11 & 31, d->a >> 8 & 7, d->ven, d->dev, n);
     }
 }
 
@@ -187,6 +187,7 @@ void kmain(void)
     char n[16], n2[16];
     extern u8 __image_end[], __bss_end[];
     cpu_init();
+    bios_init();
     kbd_init();
     __asm__ volatile("sti");
     klog("kernel: %s %s, i486, překladač GCC " __VERSION__, OS_NAME, OS_VER);
@@ -198,10 +199,10 @@ void kmain(void)
     rtc_read(&t);
     klog("rtc: %02d.%02d.%d %02d:%02d:%02d", t.day, t.mon, t.year, t.hour, t.min, t.sec);
 
-    bool disk = ata_init();
-    if (disk) klog("ata: %s, %s sektorů (%u MB)", ata_model, fmt_num(ata_sectors, n), ata_sectors / 2048);
-    else klog("ata: primární disk neodpovídá");
-    int r = disk ? fs_init() : E_IO, sr = E_IO;
+    pci_init();
+    disk_init();
+    if (!sys_disk) klog("disk: disk se systémem se nepodařilo najít");
+    int r = fs_init(), sr = E_IO;
     if (!r) klog("fat16: svazek %s, %s KB, volno %s KB", fs_label, fmt_num(fs_total() / 1024, n), fmt_num(fs_free() / 1024, n2));
     settings_defaults(&cfg);
     if (!r) sr = settings_load(&cfg);
@@ -209,8 +210,8 @@ void kmain(void)
     host_init();
 
     v_init(cfg.res_w, cfg.res_h);
-    if (v_pixels(&fw, &fh, &bg)) klog("video: Bochs VBE, %dx%dx32, písmo 8x16, %dx%d znaků", fw, fh, SCR_W, SCR_H);
-    else klog("video: karta bez VBE, textový režim %dx%d", SCR_W, SCR_H);
+    if (v_pixels(&fw, &fh, &fs, &bg)) klog("video: %s, %dx%dx32, písmo 8x16, %dx%d znaků", v_kind, fw, fh, SCR_W, SCR_H);
+    else klog("video: karta bez grafiky, textový režim %dx%d", SCR_W, SCR_H);
     if (cfg.boot_mode == 0) splash_begin();
     else { verbose = true; log_draw(); }
 

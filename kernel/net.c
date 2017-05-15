@@ -54,22 +54,17 @@ enum { R_CTRL = 0, R_STATUS = 8, R_ICR = 0xC0, R_IMS = 0xD0, R_IMC = 0xD8, R_RCT
        R_MTA = 0x5200, R_RAL = 0x5400, R_RAH = 0x5404 };
 #define REG(r) regs[(r) / 4]
 
-void net_irq(void) { (void)REG(R_ICR); }            /* precteni potvrdi preruseni */
+bool net_irq(void) { return REG(R_ICR) != 0; }      /* precteni potvrdi preruseni; false = nebylo nase */
 
 bool net_init(void)
 {
     static const u16 ids[] = { 0x100E, 0x100F, 0x1004, 0x1008, 0x100C, 0x1015, 0x1017 };
-    u32 a = 0;
-    for (u32 df = 0; df < 256 && !a; df++) {        /* zarizeni a funkce na sbernici 0 */
-        u32 id = pci_read(df << 8);
-        if ((id & 0xFFFF) != 0x8086) continue;
-        for (unsigned i = 0; i < sizeof ids / 2; i++) if (id >> 16 == ids[i]) a = df << 8;
-    }
-    if (!a) return false;
-    u32 bar = pci_read(a + 0x10);
-    if ((bar & 1) || !(bar & ~15u)) return false;
+    u32 a = 0, bar = 0;
+    for (int k = 0; k < npci && !bar; k++)
+        for (unsigned i = 0; i < sizeof ids / 2; i++) if (pci[k].ven == 0x8086 && pci[k].dev == ids[i]) { a = pci[k].a; bar = pci_bar(&pci[k], 0); }
+    if (!bar) return false;
     pci_write(a + 4, (pci_read(a + 4) & 0xFFFF) | 6);       /* pamet + bus master */
-    regs = (u32 *)(bar & ~15u);
+    regs = (u32 *)bar;
 
     REG(R_IMC) = 0xFFFFFFFF;
     REG(R_CTRL) |= 1u << 26;                        /* reset */

@@ -1,96 +1,96 @@
-/* ATA PIO, primarni master, LBA28 */
+/* IDE/ATA pres porty (PIO): oba kanaly, master i slave, i radice na nestandardnich portech */
 #include "kernel.h"
 
-enum { DATA = 0x1F0, COUNT = 0x1F2, LBA0, LBA1, LBA2, DRIVE, CMD };
-char ata_model[41];
-u32  ata_sectors, ata_rd, ata_wr;
-static bool unflushed;
+/* d->a = porty prikazu, d->b = ridici port, d->c = 0x00 master / 0x10 slave, d->ext = umi LBA48 */
+enum { DATA, ERR, COUNT, LBA0, LBA1, LBA2, DRIVE, CMD };
 
-static int wait_ready(bool drq)
+static int wait_ready(const Disk *d, bool drq, u32 limit)
 {
-    for (int i = 0; i < 4; i++) inb(0x3F6);         /* 400 ns */
+    for (int i = 0; i < 4; i++) inb(d->b);          /* 400 ns */
     u32 start = ticks;
     for (;;) {
-        u8 s = inb(CMD);
+        u8 s = inb(d->a + CMD);
         if (!(s & 0x80)) {
             if (s & 0x21) return -1;                /* ERR / DF */
             if (!drq || (s & 8)) return 0;
         }
-        if (ticks - start > 500) return -1;         /* 5 s */
+        if (ticks - start > limit) return -1;
     }
 }
 
-bool ata_init(void)
+static int rw(Disk *d, u32 lba, u32 n, void *buf, bool wr)
+{
+    bool ext = lba + n > 0x0FFFFFFF;
+    if (ext && !d->ext) return -1;
+    outb(d->a + DRIVE, 0xE0 | d->c | (ext ? 0 : lba >> 24));
+    if (wait_ready(d, false, 500)) return -1;
+    if (ext) { outb(d->a + COUNT, 0); outb(d->a + LBA0, lba >> 24); outb(d->a + LBA1, 0); outb(d->a + LBA2, 0); }
+    outb(d->a + COUNT, n);
+    outb(d->a + LBA0, lba); outb(d->a + LBA1, lba >> 8); outb(d->a + LBA2, lba >> 16);
+    outb(d->a + CMD, wr ? (ext ? 0x34 : 0x30) : ext ? 0x24 : 0x20);
+    for (u32 s = 0; s < n; s++) {
+        if (wait_ready(d, true, 1000)) return -1;
+        void *p = (u8 *)buf + s * 512;
+        u32 c = 256;
+        if (wr) __asm__ volatile("rep outsw" : "+S"(p), "+c"(c) : "d"(d->a + DATA) : "memory");
+        else __asm__ volatile("rep insw" : "+D"(p), "+c"(c) : "d"(d->a + DATA) : "memory");
+    }
+    return wr ? wait_ready(d, false, 1000) : 0;
+}
+
+static int flush(Disk *d)
+{
+    outb(d->a + DRIVE, 0xE0 | d->c);
+    if (wait_ready(d, false, 500)) return -1;
+    outb(d->a + CMD, 0xE7);
+    return wait_ready(d, false, 3000);
+}
+
+/* model a velikost z odpovedi IDENTIFY; stejne pro IDE i SATA */
+void ata_ident(Disk *d, const u16 *id)
+{
+    for (int i = 0; i < 20; i++) { d->model[i * 2] = id[27 + i] >> 8; d->model[i * 2 + 1] = id[27 + i]; }
+    d->ext = (id[83] & 0xC400) == 0x4400;
+    bool big = (id[106] & 0xD000) == 0x5000 && (id[117] | id[118]) && (id[117] | id[118] << 16) != 256;
+    if (big) klog("disk: %s má jiné sektory než 512 B, vynechán", d->model);
+    else if (d->ext) disk_add(d, id[100] | id[101] << 16, id[102] | id[103] << 16);
+    else disk_add(d, id[60] | id[61] << 16, 0);
+}
+
+static void channel(u16 io, u16 ctl)
 {
     static u16 id[256];
-    outb(0x3F6, 2);                                 /* bez preruseni */
-    if (inb(CMD) == 0xFF) return false;
-    outb(DRIVE, 0xE0);
-    wait_ready(false);
-    outb(COUNT, 0); outb(LBA0, 0); outb(LBA1, 0); outb(LBA2, 0);
-    outb(CMD, 0xEC);
-    if (!inb(CMD) || wait_ready(true)) return false;
-    for (int i = 0; i < 256; i++) id[i] = inw(DATA);
-    for (int i = 0; i < 20; i++) {
-        ata_model[i * 2] = id[27 + i] >> 8;
-        ata_model[i * 2 + 1] = id[27 + i];
+    if (!io || !ctl) return;
+    outb(ctl, 2);                                   /* bez preruseni */
+    for (int s = 0; s < 2; s++) {
+        Disk *d = disk_new("IDE", rw, flush);
+        if (!d) return;
+        d->a = io; d->b = ctl; d->c = s << 4;
+        outb(io + DRIVE, 0xA0 | d->c);
+        for (int i = 0; i < 4; i++) inb(ctl);
+        u8 st = inb(io + CMD);
+        if (st == 0xFF || st == 0x7F) return;       /* na kanalu nic neni */
+        if (wait_ready(d, false, 100) && inb(io + CMD) & 0x80) continue;
+        outb(io + COUNT, 0); outb(io + LBA0, 0); outb(io + LBA1, 0); outb(io + LBA2, 0);
+        outb(io + CMD, 0xEC);
+        for (int i = 0; i < 4; i++) inb(ctl);
+        if (!inb(io + CMD) || wait_ready(d, true, 100)) continue;       /* i CD-ROM, ta neni disk */
+        for (int i = 0; i < 256; i++) id[i] = inw(io + DATA);
+        ata_ident(d, id);
     }
-    for (int i = 39; i >= 0 && ata_model[i] == ' '; i--) ata_model[i] = 0;
-    ata_sectors = id[60] | id[61] << 16;
-    return ata_sectors != 0;
 }
 
-static int start(u32 lba, u32 n, u8 cmd)
+void ata_init(void)
 {
-    if (lba + n > ata_sectors) return -1;
-    if (wait_ready(false)) return -1;
-    outb(DRIVE, 0xE0 | (lba >> 24 & 15));
-    outb(COUNT, n);
-    outb(LBA0, lba); outb(LBA1, lba >> 8); outb(LBA2, lba >> 16);
-    outb(CMD, cmd);
-    return 0;
-}
-
-int ata_read(u32 lba, u32 count, void *buf)
-{
-    u16 *p = buf;
-    while (count) {
-        u32 n = count > 128 ? 128 : count;
-        if (start(lba, n, 0x20)) return -1;
-        for (u32 s = 0; s < n; s++, p += 256) {
-            if (wait_ready(true)) return -1;
-            void *d = p;
-            u32 c = 256;
-            __asm__ volatile("rep insw" : "+D"(d), "+c"(c) : "d"(DATA) : "memory");
+    bool legacy = true;
+    for (int i = 0; i < npci; i++) {
+        if (pci[i].cls != 0x0101) continue;
+        const PciDev *p = &pci[i];
+        pci_write(p->a + 4, (pci_read(p->a + 4) & 0xFFFF) | 1);
+        for (int c = 0; c < 2; c++) {
+            if (p->pi >> c * 2 & 1) channel(pci_port(p, c * 2), pci_port(p, c * 2 + 1) + 2);
+            else if (legacy) { channel(c ? 0x170 : 0x1F0, c ? 0x376 : 0x3F6); if (c) legacy = false; }
         }
-        lba += n; count -= n; ata_rd += n;
     }
-    return 0;
-}
-
-int ata_write(u32 lba, u32 count, const void *buf)
-{
-    const u16 *p = buf;
-    while (count) {
-        u32 n = count > 128 ? 128 : count;
-        if (start(lba, n, 0x30)) return -1;
-        for (u32 s = 0; s < n; s++, p += 256) {
-            if (wait_ready(true)) return -1;
-            const void *d = p;
-            u32 c = 256;
-            __asm__ volatile("rep outsw" : "+S"(d), "+c"(c) : "d"(DATA) : "memory");
-        }
-        if (wait_ready(false)) return -1;
-        lba += n; count -= n; ata_wr += n;
-    }
-    unflushed = true;
-    return 0;
-}
-
-int ata_flush(void)                                 /* pocka, az bude vse zapsane opravdu na disku */
-{
-    if (!unflushed) return 0;
-    unflushed = false;
-    outb(CMD, 0xE7);
-    return wait_ready(false);
+    if (legacy) { channel(0x1F0, 0x3F6); channel(0x170, 0x376); }      /* radic mimo PCI */
 }

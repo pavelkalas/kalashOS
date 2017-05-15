@@ -2,7 +2,7 @@
  * Pred kazdym souborem je sektor "KPAK jmeno velikost". */
 #include "kernel.h"
 
-#define PACK_LBA (65536 + 896)
+#define PACK_LBA (sys_kernel + 896)
 #define PACK_MAX (1024 * 512)
 static char pak[PACK_MAX + 1];
 static int  end;                                    /* nacteno bajtu, -1 = balicek chybi */
@@ -30,12 +30,12 @@ static void load(void)
 {
     char name[16];
     while (end + 512 <= PACK_MAX) {
-        if (ata_read(PACK_LBA + end / 512, 1, pak + end)) break;
+        if (disk_read(PACK_LBA + end / 512, 1, pak + end)) break;
         int n = header(pak + end, name), sec = n / 512 + 1;     /* za obsahem je vzdy aspon jedna nula */
         if (n < 0 || end + 512 + sec * 512 > PACK_MAX) break;
         bool bad = false;
         for (int i = 0; i < sec && !bad; i += 64)
-            bad = ata_read(PACK_LBA + end / 512 + 1 + i, sec - i < 64 ? sec - i : 64, pak + end + 512 + i * 512);
+            bad = disk_read(PACK_LBA + end / 512 + 1 + i, sec - i < 64 ? sec - i : 64, pak + end + 512 + i * 512);
         if (bad) break;
         end += 512 + sec * 512;
     }

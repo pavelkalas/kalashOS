@@ -1,12 +1,14 @@
-; KalashOS - bootsektor. Nacte kernel, ktery lezi hned za svazkem FAT16
-; (od sektoru KLBA), na adresu 0x10000, prepne do 32bit protected mode a skoci do nej.
+; KalashOS - bootsektor svazku. Nacte kernel (KREL sektoru od zacatku svazku) na adresu
+; 0x10000, prepne do 32bit protected mode a skoci do nej. Funguje na disku bez oddilu
+; (kalashos.img, KREL = 65536 za svazkem FAT16) i v oddilu (KREL = 8 ve vyhrazenych sektorech);
+; zacatek svazku na disku je v BPB. Kernel si tenhle sektor precte na 0x7C00 (disk.c).
 bits 16
 org 0x7C00
 
 %ifndef KSECT                   ; pocet sektoru kernelu, dodava Makefile
 %define KSECT 896
 %endif
-%define KLBA  65536             ; stejna hodnota je v tools/mkimg.sh
+%define KREL  65536             ; mkusb.sh a instalator ji prepisou
 %define KSEG  0x1000
 
         jmp short start
@@ -27,6 +29,9 @@ start:  cli
         int 0x10
         mov si, msg_load
         call print
+        mov eax, [0x7C1C]       ; zacatek svazku na disku (BPB)
+        add eax, [krel]
+        mov [dap.lba], eax
 
         mov ah, 0x41            ; umi BIOS LBA cteni?
         mov bx, 0x55AA
@@ -36,22 +41,32 @@ start:  cli
         cmp bx, 0xAA55
         jne error
 
-        mov cx, KSECT
+        mov cx, [ksect]
 .next:  mov ax, cx
         cmp ax, 64
         jbe .fits
         mov ax, 64
 .fits:  mov [dap.count], ax
-        push cx
-        push ax
+        mov di, 4               ; skutecny disk se nekdy povede az napodruhe
+.again: pusha
         mov si, dap
         mov ah, 0x42
         mov dl, [drive]
         int 0x13
-        pop ax
-        pop cx
-        jc error
-        add [dap.lba], ax
+        popa
+        jnc .ok
+        dec di
+        jz error
+        pusha
+        xor ah, ah
+        mov dl, [drive]
+        int 0x13
+        popa
+        mov [dap.count], ax
+        jmp .again
+.ok:
+        movzx eax, ax
+        add [dap.lba], eax
         sub cx, ax
         shl ax, 5               ; sektory -> paragrafy
         add [dap.seg], ax
@@ -102,14 +117,13 @@ pmode:  mov ax, 0x10
 
 msg_load db "KalashOS...", 0
 msg_err  db " chyba disku!", 0
-drive    db 0
 
 align 4
 dap:    db 16, 0
 .count: dw 0
 .off:   dw 0
 .seg:   dw KSEG
-.lba:   dd KLBA, 0
+.lba:   dd 0, 0
 
 align 8
 gdt:    dq 0
@@ -118,5 +132,10 @@ gdt:    dq 0
 gdtr:   dw gdtr - gdt - 1
         dd gdt
 
+        times 494-($-$$) db 0   ; pevna mista, ctou a meni je disk.c, install.c a tools/mkusb.sh
+krel    dd KREL
+ksect   dw KSECT
+media   db 0                    ; 1 = instalacni medium
+drive   db 0                    ; cislo disku v BIOSu
         times 510-($-$$) db 0
         dw 0xAA55

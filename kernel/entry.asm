@@ -54,3 +54,11 @@ align 16
 stack_top:
 
 section .note.GNU-stack noalloc noexec nowrite progbits
+
+section .rodata
+global real_bin, real_end, mbr_bin
+real_bin:
+        incbin "build/real.bin"
+real_end:
+mbr_bin:
+        incbin "build/mbr.bin"
