@@ -8,7 +8,7 @@ soubory na skutečný disk FAT16, umí na internet (ping, http i https) a má vl
 
 Ve Windows stačí `run.bat`. Ve WSL/Linuxu:
 
-    apt install nasm gcc make binutils dosfstools mtools qemu-system-x86 qemu-system-gui python3
+    apt install nasm gcc make binutils dosfstools mtools qemu-system-x86 qemu-system-gui python3 ovmf fdisk
     make run        # sestaví a spustí v QEMU
     make test       # automatický test v QEMU
     make samples    # doplní ukázkové skripty na existující disk (KalashOS nesmí běžet)
@@ -37,7 +37,8 @@ a dávky `.BAT` s parametry `%1`–`%9`; po startu se spustí `AUTOEXEC.BAT`.
 ## Instalace na skutečný disk
 
 `make usb` vyrobí `kalashos-usb.img`. Zapište ho na flashku (Rufus v režimu DD, balenaEtcher nebo `dd`)
-a počítač z ní spusťte. Systém nabídne instalaci; později ji spustí příkaz `INSTALL`, funguje i mezi
+a počítač z ní spusťte. Startuje z UEFI i ze staršího BIOSu, pod UEFI je potřeba vypnout
+Secure Boot. Systém nabídne instalaci; později ji spustí příkaz `INSTALL`, funguje i mezi
 disky virtuálního počítače. **Instalace smaže celý vybraný disk**, i Windows. Nejdřív proto ukáže, co na něm je,
 a chce napsat `SMAZAT`. Když už na disku KalashOS je, umí vyměnit jen systém a soubory nechat.
 
@@ -54,6 +55,16 @@ se hned přečte zpátky a porovná. `DISKS` vypíše disky a co na nich je. Vla
 
 Ostatní (flashky, karty RAID, SAS a starší SCSI) obslouží BIOS. Podržený Shift při startu
 vypne vlastní ovladače a všechno půjde přes BIOS.
+
+Pod UEFI služby BIOSu nejsou, takže:
+
+- disky jedou jen s ovladači z tabulky; v nastavení počítače přepněte řadič z RAID, RST nebo VMD na AHCI,
+- systém z flashky běží v paměti (potřebuje asi 256 MB) a změny souborů se po vypnutí ztratí,
+- klávesnice funguje PS/2 (i v notebooku) a USB přes řadič xHCI, i za rozbočovačem. Počítač, který má jen
+  starší USB 2, spusťte v režimu BIOS/CSM,
+- na monitoru větším než 1920×1200 je obraz uprostřed.
+
+Nainstalovaný disk startuje z obojího. Síť funguje jen s kartami Intel řady e1000.
 
 ## Nastavení a start
 
@@ -205,7 +216,8 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
 
 ## Struktura
 
-    boot/boot.asm      zavaděč (BIOS LBA -> protected mode)
+    boot/boot.asm      zavaděč pro BIOS (LBA -> protected mode), boot/mbr.asm před ním na disku s oddíly
+    boot/efi.c         zavaděč pro UEFI (\EFI\BOOT\BOOTX64.EFI), hlavička efihead.asm, přechod do 32 bitů efienter.asm
     kernel/boot.c      start, úvodní obrazovka, záznam DMESG
     kernel/logo.inc    logo (vygenerováno: tools/logo.py)
     kernel/settings.c  nastavení a okno SETTINGS
@@ -213,7 +225,10 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/cpu.c       přerušení, časovač, RTC, vypnutí
     kernel/video.c     obraz Bochs VBE / VGA text, blikání, česká písmena, terminál
     kernel/kbd.c       klávesnice PS/2
-    kernel/ata.c       disk ATA PIO
+    kernel/efi.c       běh bez BIOSu: časovač v procesoru, stránkování pro zařízení nad 4 GB
+    kernel/xhci.c      USB klávesnice pod UEFI
+    kernel/disk.c      seznam disků; ovladače pci, ata, ahci, nvme, virtio, scsi (LSI, PVSCSI), bios
+    kernel/install.c   INSTALL a DISKS
     kernel/fat.c       FAT16
     kernel/net.c       karta e1000, ARP, IP, ICMP, UDP, DHCP, DNS, TCP
     kernel/http.c      HTTP/1.1, HTTPS, stahování

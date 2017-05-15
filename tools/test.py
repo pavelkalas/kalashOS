@@ -3,7 +3,7 @@
 a nakonec overi disk nezavislymi nastroji (fsck.fat, mtools).
 Bezi v nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
 Pouziti: test.py boot.bin kernel.bin [adresar_pro_screenshoty [cast,cast,...]]"""
-import ast, hashlib, http.client, http.server, json, os, re, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
+import ast, hashlib, http.client, http.server, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,13 +14,20 @@ NAMES = {' ': 'spc', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'brac
 
 
 class VM:
-    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None):
+    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None, uefi=False):
         self.tmp = tmp
+        self.gap = .012 if uefi else .004               # klavesnice USB hlasi stav nejvys jednou za 8 ms
         self.w, self.h = size if vga == 'std' else (80, 25)
         sock = os.path.join(tmp, 'qmp')
         if os.path.exists(sock):
             os.unlink(sock)
-        self.p = subprocess.Popen(['qemu-system-i386', '-m', '64', *(disk or ('-drive', f'file={img},format=raw,if=ide')),
+        if uefi:                                        # firmware OVMF, 256 MB pameti; klavesnici pridava volajici
+            v = os.path.join(tmp, 'vars.fd')
+            if not os.path.exists(v):
+                shutil.copy(OVMF + '/OVMF_VARS_4M.fd', v)
+            extra = ('-machine', 'q35', '-m', '256', '-drive', f'if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd',
+                     '-drive', f'if=pflash,format=raw,file={v}', *extra)
+        self.p = subprocess.Popen(['qemu-system-x86_64' if uefi else 'qemu-system-i386', '-m', '64', *(disk or ('-drive', f'file={img},format=raw,if=ide')),
                                    '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', 'e1000,netdev=n0', '-display', 'none',
                                    '-vga', vga, '-no-reboot', *extra,
                                    '-qmp', f'unix:{sock},server,nowait'])
@@ -48,9 +55,13 @@ class VM:
         ks = combo.split('-')
         for down, seq in ((True, ks), (False, ks[::-1])):
             for k in seq:
-                self.qmp('input-send-event', events=[{'type': 'key', 'data': {
-                    'down': down, 'key': {'type': 'qcode', 'data': k}}}])
-                time.sleep(.004)
+                try:
+                    self.hold(k, down)
+                except (OSError, ValueError):           # stisk pocitac vypnul, pusteni uz nema kdo prijmout
+                    if down:
+                        raise
+                    return
+                time.sleep(self.gap)
 
     def hold(self, k, down):                            # drzet/pustit; QEMU stisk samo neopakuje
         self.qmp('input-send-event', events=[{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': k}}}])
@@ -108,6 +119,7 @@ BOOT, KERNEL = map(os.path.abspath, sys.argv[1:3])
 SHOWN = next(int(x.split()[0], 16) for x in subprocess.run(['nm', KERNEL.replace('.bin', '.elf')], check=True,
              capture_output=True, text=True).stdout.splitlines() if x.endswith(' shown'))
 SHOTS = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
+OVMF = '/usr/share/OVMF'
 passed = 0
 
 
@@ -1198,7 +1210,7 @@ def menu(vm):
     vm.key('down')
     vm.keys('up', 'ret', 'ret')
     cekej(lambda: '\nprotože protože\n' in left(), 'slova se vkladaji s mezerou')
-    check('Začíná na: prot' in right(), 'panel slov zustava otevreny', right())
+    cekej(lambda: 'Začíná na: prot' in right(), 'panel slov zustava otevreny')
     vm.keys('esc', 'right')
     vm.wait('Angličtina')
     vm.type('beca')
@@ -2269,8 +2281,8 @@ def flashka(tmp):
     return img
 
 
-def z_flashky(usb, tmp, cil):
-    return VM(usb, tmp, disk=['-drive', f'file={usb},format=raw,if=none,id=f', '-device', 'qemu-xhci,id=fx',
+def z_flashky(usb, tmp, cil, **kw):
+    return VM(usb, tmp, **kw, disk=['-drive', f'file={usb},format=raw,if=none,id=f', '-device', 'qemu-xhci,id=fx',
                               '-device', 'usb-storage,drive=f,bus=fx.0,bootindex=1', *cil])
 
 
@@ -2359,13 +2371,99 @@ def instalace3(vm):
         zkus_instalaci(n)
 
 
+def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
+    """Flashka pod UEFI, instalace na disk, start z nej, zmena rozliseni a tentyz disk v pocitaci s BIOSem."""
+    def pripoj():
+        if za_chodu:
+            vm.qmp('device_add', driver='usb-kbd', bus='kx.0', id='kk')
+            time.sleep(1.5)
+    with tempfile.TemporaryDirectory() as tmp:
+        usb, t = flashka(tmp), os.path.join(tmp, 'cil.img')
+        subprocess.run(['truncate', '-s', '300M', t], check=True)
+        disk = ['-drive', f'file={t},format=raw,if=none,id=t', '-device', cil + ',drive=t,bootindex=2']
+        vm = z_flashky(usb, tmp, disk, uefi=True, extra=klavesnice)
+        try:
+            vm.wait('Jen vyzkoušet', 60)
+            pripoj()
+            vm.key('ret')
+            vm.wait('Na který disk')
+            vm.key('ret')
+            vm.wait('NENÁVRATNĚ')
+            vm.keys('right', 'ret')
+            vm.wait('napište SMAZAT')
+            vm.type('smazat\n')
+            vm.wait('Vytáhněte', 60)
+            vm.key('ret')
+            check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: instalace a restart')
+            vm = VM(t, tmp, disk=disk, uefi=True, extra=klavesnice)
+            vm.wait('Vítejte!', 60)
+            vm.wait('PŘIPRAVEN')
+            pripoj()
+            vm.key('f12')
+            check('start z UEFI' in vm.cmd('dmesg'), f'UEFI {cil}: start z disku')
+            vm.type('echo zapsano > novy.txt\n')
+            vm.wait('PŘIPRAVEN')
+            check('\nzapsano' in vm.cmd('type novy.txt', '\nzapsano'), f'UEFI {cil}: zapis')
+            vm.type('settings\n')
+            vm.wait('1024 x 768')
+            vm.keys('ret', 'ret')
+            vm.wait('Vlastní...')
+            vm.keys('end', 'ret')
+            vm.wait('Šířka x výška')
+            vm.keys(*['backspace'] * 10)
+            vm.type('1280x800\n')
+            vm.wait('1280 x 800')
+            vm.key('f2')
+            time.sleep(.5)
+            if shot:
+                vm.shot(shot)
+            vm.p.kill()
+            vm.p.wait()
+            vm = VM(t, tmp, disk=disk, uefi=True, extra=klavesnice, size=(160, 50))
+            vm.wait('Vítejte!', 60)
+            vm.wait('PŘIPRAVEN')
+            pripoj()
+            check('UEFI, 1280x800x32' in vm.cmd('dmesg'), f'UEFI {cil}: rozliseni ze SETTINGS')
+            vm.type('exit\n')
+            check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: vypnuti')
+            vm = VM(t, tmp, disk=disk, size=(160, 50))
+            vm.wait('Vítejte!', 60)
+            vm.wait('PŘIPRAVEN')
+            vm.key('f12')
+            check('\nzapsano' in vm.cmd('type novy.txt', '\nzapsano'), f'UEFI {cil}: tentyz disk startuje i z BIOSu')
+        except Exception:
+            if vm.p.poll() is None:
+                vm.shot('chyba-uefi-' + cil.split(',')[0])
+            raise
+        finally:
+            if vm.p.poll() is None:
+                vm.p.kill()
+                vm.p.wait()
+
+
+def uefi(vm):
+    zkus_uefi('nvme,serial=x1', ['-device', 'qemu-xhci,id=kx', '-device', 'usb-kbd,bus=kx.0'], '32-uefi')
+
+
+def uefi2(vm):                                          # klavesnice za dvema rozbocovaci
+    zkus_uefi('ide-hd,bus=ide.1', ['-device', 'qemu-xhci,id=kx', '-device', 'usb-hub,bus=kx.0,port=1', '-device', 'usb-hub,bus=kx.0,port=1.2',
+                                   '-device', 'usb-kbd,bus=kx.0,port=1.2.3'])
+
+
+def uefi3(vm):
+    zkus_uefi('virtio-blk-pci', ['-device', 'nec-usb-xhci,id=kx'], za_chodu=True)
+
+
 PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
          jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
-         server]
+         server, uefi, uefi2, uefi3]
 TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]
 AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po, autorun: autorun_po, relace: relace_po,
          relace_text: relace_text_po, relace_ucty: relace_ucty_po}
+if not os.path.exists(OVMF + '/OVMF_CODE_4M.fd'):
+    print('Testy UEFI se preskakuji, chybi balicek ovmf')
+    PARTS = [p for p in PARTS if p not in (uefi, uefi2, uefi3)]
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()

@@ -62,12 +62,14 @@ static void panic(const Regs *r)
 
 void irq_enable(int line)
 {
+    if (efi.magic) return;
     if (line >= 8) { outb(0xA1, inb(0xA1) & ~(1 << (line - 8))); line = 2; }
     outb(0x21, inb(0x21) & ~(1 << line));
 }
 
 u32 usec(void)
 {
+    if (efi.magic) return efi_usec();
     u32 t, c;
     do {                                            /* tik nesmi prijit mezi ctenim */
         t = ticks;
@@ -107,6 +109,13 @@ int cpu_load(int ago) { return load_hist[(load_pos + 120 - ago) % 120]; }
 void isr_handler(Regs *r)
 {
     if (r->num < 32) panic(r);
+    if (efi.magic) {                                /* z UEFI jen casovac procesoru, klavesnice se cte pri nem */
+        if (r->num != 0x20) return;
+        timer_tick();
+        efi_eoi();
+        efi_tick();
+        return;
+    }
     if (r->num == 0x20) timer_tick();
     else if (r->num == 0x21) kbd_irq();
     else if ((int)r->num == 0x20 + net_irq_line) {
@@ -215,6 +224,11 @@ void reboot(void)
     __asm__ volatile("cli");
     for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) { }
     outb(0x64, 0xFE);
+    if (efi.magic) {                        /* novejsi pocitace: reset pres cipset */
+        for (u32 t = efi_usec(); efi_usec() - t < 100000; ) { }
+        outb(0xCF9, 6);
+        for (u32 t = efi_usec(); efi_usec() - t < 100000; ) { }
+    }
     struct { u16 lim; u32 base; } __attribute__((packed)) none = { 0, 0 };
     __asm__ volatile("lidt %0; int3" :: "m"(none));
     for (;;) __asm__ volatile("hlt");
@@ -235,15 +249,21 @@ static const u8 *acpi_find(const u8 *from, u32 len)
 static void acpi_off(void)
 {
 #define U32(p) (*(const u32 *)(p))
-    const u8 *ebda = (const u8 *)0x40E, *f = NULL;
+    const u8 *ebda = (const u8 *)0x40E, *f = NULL, *r = NULL;
     __asm__("" : "+r"(ebda));
-    const u8 *r = acpi_find((const u8 *)((u32)*(const u16 *)ebda << 4), 1024);
+    if (!efi.magic) r = acpi_find((const u8 *)((u32)*(const u16 *)ebda << 4), 1024);
     if (!r) r = acpi_find((const u8 *)0xE0000, 0x20000);
-    if (!r || !U32(r + 16)) return;
-    const u8 *t = (const u8 *)U32(r + 16);
-    for (u32 i = 36; i + 4 <= U32(t + 4); i += 4) if (!memcmp((const u8 *)U32(t + i), "FACP", 4)) f = (const u8 *)U32(t + i);
+    if (efi.rsdp) r = (const u8 *)efi.rsdp;
+    if (!r) return;
+    int step = !U32(r + 16) || efi.magic ? 8 : 4;   /* XSDT ma 64bitove adresy, RSDT 32bitove */
+    if (r[15] < 2 || !U32(r + 24) || U32(r + 28)) step = 4;
+    const u8 *t = (const u8 *)U32(r + (step == 8 ? 24 : 16));
+    if (!t) return;
+    for (u32 i = 36; i + step <= U32(t + 4); i += step) if (step == 4 || !U32(t + i + 4)) if (!memcmp((const u8 *)U32(t + i), "FACP", 4)) f = (const u8 *)U32(t + i);
     if (!f) return;
     const u8 *d = (const u8 *)U32(f + 40), *s = NULL;
+    if (!d && U32(f + 4) >= 148 && !U32(f + 144)) d = (const u8 *)U32(f + 140);
+    if (!d) return;
     u32 len = U32(d + 4);
     for (u32 i = 36; i + 20 < len && !s; i++) if (!memcmp(d + i, "_S5_", 4) && d[i + 4] == 0x12) s = d + i + 5;
     if (!s) return;

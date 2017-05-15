@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "4.0"
+#define OS_VER  "4.1"
 #define OS_EDITION "Enterprise Edition"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
@@ -91,6 +91,7 @@ void v_init(int w, int h);
 void v_redraw(void);
 void v_hold(bool on);                   /* kreslit potaji; vypnuti ukaze cely snimek najednou */
 volatile u32 *v_pixels(int *w, int *h, int *stride, u32 *black);
+u32  v_rgb(u32 c);                      /* barva 0xRRGGBB, jak ji chce karta */
 extern const char *v_kind;               /* cim se kresli */
 void v_put(int x, int y, u8 ch, u8 attr, u8 blink);
 int  v_text(int x, int y, const char *s, u8 attr, u8 blink);   /* vraci x za textem */
@@ -142,6 +143,7 @@ extern volatile u32 kbd_count;
 extern bool kbd_full;                   /* editor chce i Shift+Tab a Alt+sipky */
 void kbd_init(void);
 void kbd_irq(void);
+void kbd_scan(u8 sc);                   /* jeden bajt z klavesnice, sada 1 */
 int  getkey(void);
 extern void (*key_wait_hook)(bool waiting);     /* program ceka na klavesnici */
 bool kbd_hit(void);
@@ -208,7 +210,24 @@ u32  bios_video(int *w, int *h, int *stride);
 void bios_apm_off(void);
 bool bios_shift(void);
 
+/* ---- efi.c: start z UEFI ---- */
+typedef struct { u32 magic, fb, fb_hi, w, h, stride, ram, ram_secs, rsdp, mem_kb, tsc_khz; } Efi;   /* plni boot/efi.c */
+extern Efi efi;                          /* magic 0 = startovalo se z BIOSu */
+void efi_init(void);
+void efi_tick(void);
+void efi_eoi(void);
+u32  efi_usec(void);
+Disk *efi_ramdisk(void);
+u32  map_device(u32 lo, u32 hi, u32 size, bool screen);     /* pamet zarizeni, i nad 4 GB; 0 = nejde */
+
+/* ---- xhci.c ---- */
+void xhci_init(void);
+void xhci_tick(void);
+void xhci_poll(void);
+
 /* ---- install.c ---- */
+int  install_loader(void);              /* zavadec pro UEFI na C: */
+void install_mode(int w, int h);        /* rozliseni pro zavadec UEFI */
 void install_run(void);
 void install_list(void);
 

@@ -21,6 +21,8 @@ entry:  pushad
         cli
         sidt [pm_idt]
         mov [pm_esp], esp
+        mov eax, cr0
+        mov [pm_cr0], eax
         lgdt [gdtr]
         jmp 0x18:.pm16
 bits 16
@@ -32,7 +34,7 @@ bits 16
         mov ss, ax
         lidt [rm_idt]
         mov eax, cr0
-        and al, 0xFE
+        and eax, 0x7FFFFFFE
         mov cr0, eax
         jmp 0:.rm
 .rm:    xor ax, ax
@@ -88,6 +90,8 @@ bits 32
         mov ss, ax
         mov esp, [pm_esp]
         lidt [pm_idt]
+        mov eax, [pm_cr0]       ; jadro muze mit zapnute strankovani
+        mov cr0, eax
         popfd
         popad
         ret
@@ -105,3 +109,4 @@ rm_idt: dw 0x3FF
 pm_idt: dw 0
         dd 0
 pm_esp: dd 0
+pm_cr0: dd 0

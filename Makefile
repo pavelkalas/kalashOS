@@ -29,6 +29,21 @@ $(B)/real.bin: kernel/real.asm | $(B)
 $(B)/mbr.bin: boot/mbr.asm | $(B)
 	nasm -f bin $< -o $@
 
+# Zavadec pro UEFI: 64bitova plocha binarka a pred ni hlavicka PE
+$(B)/efiboot.o: boot/efi.c Makefile | $(B)
+	gcc -m64 -std=gnu11 -Os -ffreestanding -ffunction-sections -fpie -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector \
+	    -fno-asynchronous-unwind-tables -fcf-protection=none -fno-tree-loop-distribute-patterns -finput-charset=UTF-8 -Wall -Wextra -c $< -o $@
+
+$(B)/efienter.o: boot/efienter.asm | $(B)
+	nasm -f elf64 $< -o $@
+
+$(B)/efi.raw: $(B)/efiboot.o $(B)/efienter.o boot/efi.ld
+	ld -m elf_x86_64 -T boot/efi.ld -o $(B)/efiboot.elf $(B)/efiboot.o $(B)/efienter.o
+	objcopy -O binary $(B)/efiboot.elf $@
+
+$(B)/bootx64.efi: boot/efihead.asm $(B)/efi.raw
+	nasm -f bin $< -o $@
+
 $(B)/entry.o: kernel/entry.asm $(B)/real.bin $(B)/mbr.bin | $(B)
 	nasm -f elf32 $< -o $@
 
@@ -38,6 +53,7 @@ $(B)/%.o: kernel/%.c kernel/kernel.h kernel/edit.h Makefile | $(B)
 $(B)/http.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
 $(B)/http.o: kernel/cacerts.inc
 $(B)/boot.o: kernel/logo.inc
+$(B)/video.o: kernel/font.inc
 
 $(B)/ssl/%.o: $(SSLDIR)/src/%.c Makefile
 	@mkdir -p $(@D)
@@ -54,8 +70,8 @@ $(B)/kernel.bin: $(B)/kernel.elf
 	objcopy -O binary $< $@
 
 # Existujici obraz se jen aktualizuje (boot + kernel), soubory na disku C: zustanou
-$(B)/data.pak: $(wildcard data/*) tools/mkpack.sh | $(B)
-	sh tools/mkpack.sh $@ $(sort $(wildcard data/*))
+$(B)/data.pak: $(wildcard data/*) $(B)/bootx64.efi tools/mkpack.sh | $(B)
+	sh tools/mkpack.sh $@ $(sort $(wildcard data/*)) $(B)/bootx64.efi
 
 $(IMG): $(B)/boot.bin $(B)/kernel.bin $(B)/data.pak tools/mkimg.sh
 	sh tools/mkimg.sh $(B)/boot.bin $(B)/kernel.bin $@

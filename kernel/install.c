@@ -1,6 +1,6 @@
 /* Instalace na disk pocitace (INSTALL) a vypis disku (DISKS).
  * Disk dostane MBR a jeden oddil FAT16: 2048 vyhrazenych sektoru (bootsektor, od 8. jadro a za nim slovniky)
- * a za nimi soubory zkopirovane z C:. Stejne vypada i obraz na flashku (tools/mkusb.sh). */
+ * a za nimi soubory zkopirovane z C:. Oddil je typu EFI, aby z nej umel startovat BIOS i UEFI. Stejne vypada i obraz na flashku (tools/mkusb.sh). */
 #include "kernel.h"
 
 #define PART    2048                                /* zacatek oddilu na disku */
@@ -113,6 +113,30 @@ void install_list(void)
             p = e ? e + 1 : p + strlen(p);
         }
     }
+}
+
+/* ---- UEFI ---- */
+#define LOADER "\\EFI\\BOOT\\BOOTX64.EFI"
+int install_loader(void)                            /* zavadec z balicku za jadrem, jen kdyz tam jeste neni stejny */
+{
+    static u8 cur[65536];
+    int n = 0;
+    Ent e;
+    const char *p = pack_get("BOOTX64.EFI", &n);
+    if (!p) return E_NOTFOUND;
+    if (!fs_stat(LOADER, &e) && (int)e.size == n && n <= (int)sizeof cur && fs_read(&e, 0, cur, n) == n && !memcmp(cur, p, n)) return E_OK;
+    fs_mkdir("\\EFI");
+    fs_mkdir("\\EFI\\BOOT");
+    return fs_write(LOADER, p, n);
+}
+
+void install_mode(int w, int h)                     /* pod UEFI prepina rozliseni zavadec, a cte ho z bootsektoru */
+{
+    static u8 v[512];
+    if (disk_read(0, 1, v) || memcmp(v + 3, "KALASHOS", 8) || (rd16(v + 502) == (u32)w && rd16(v + 504) == (u32)h)) return;
+    wr16(v + 502, w);
+    wr16(v + 504, h);
+    disk_write(0, 1, v);
 }
 
 /* ---- zapis ---- */
@@ -263,7 +287,7 @@ static bool copy_system(u32 at)                     /* jadro a slovniky */
 static bool make_vbr(u8 *v, const u8 *old, u32 lba, u32 secs)
 {
     if (disk_read(0, 1, v)) { error = "Systém nejde přečíst z média."; return false; }
-    if (old) memcpy(v + 3, old + 3, 59);
+    if (old) { memcpy(v + 3, old + 3, 59); memcpy(v + 502, old + 502, 4); }
     else {
         memset(v + 3, 0, 59);
         memcpy(v + 3, "KALASHOS", 8);
@@ -306,17 +330,19 @@ static bool install(u32 secs)
     memcpy(m, mbr_bin, 512);                        /* az nakonec: nedokoncena instalace nesmi startovat */
     wr32(m + 440, rand32());
     u8 *e = m + 446;
-    e[0] = 0x80; e[1] = 0xFE; e[2] = 0xFF; e[3] = 0xFF; e[4] = 0x0E; e[5] = 0xFE; e[6] = 0xFF; e[7] = 0xFF;
+    e[0] = 0x80; e[1] = 0xFE; e[2] = 0xFF; e[3] = 0xFF; e[4] = 0xEF; e[5] = 0xFE; e[6] = 0xFF; e[7] = 0xFF;
     wr32(e + 8, vol); wr32(e + 12, secs);
     if (disk_sync(dst)) { error = "Na disk se nepodařilo zapsat."; return false; }
     return put(0, 1, m);
 }
 
-static bool update(u32 lba)                         /* jen system, soubory zustanou */
+static bool update(u32 lba)                         /* jen system, soubory zustanou; zavadec pro UEFI si pak vymeni sam */
 {
-    static u8 old[512], v[512];
+    static u8 old[512], v[512], m[512];
     if (!ours(dst, lba, old) || !copy_system(lba) || !make_vbr(v, old, lba, 0)) { if (!error) error = "Oddíl se změnil."; return false; }
-    return put(lba, 1, v);
+    if (disk_io(dst, 0, 1, m, false)) { error = "Disk nejde přečíst."; return false; }
+    for (int i = 0; i < 4; i++) if (rd32(m + 454 + i * 16) == lba) m[450 + i * 16] = 0xEF;
+    return put(lba, 1, v) && put(0, 1, m);
 }
 
 /* ---- pruvodce ---- */
@@ -334,7 +360,7 @@ void install_run(void)
         it[n] = list[n];
         who[n++] = &disks[i];
     }
-    if (!n) { ui_msg("Instalace", "Kromě disku, ze kterého systém běží, tu žádný jiný není.\n\nPokud ho počítač má, zkuste ho v BIOSu přepnout do režimu\nAHCI nebo při startu držet Shift.", true); return; }
+    if (!n) { ui_msg("Instalace", "Kromě disku, ze kterého systém běží, tu žádný jiný není.\n\nPokud ho počítač má, zkuste řadič v BIOSu přepnout do režimu\nAHCI (místo RAID, RST nebo VMD).", true); return; }
     int k = ui_menu("Na který disk nainstalovat?", it, n, 0);
     if (k < 0) return;
     dst = who[k];
@@ -363,6 +389,7 @@ void install_run(void)
     done = 0;
     total = SYSN + files + (up ? 0 : 1100);
     if (files > secs - RSV - 1024) { ui_msg("Instalace", "Soubory z C: se na disk nevejdou.", true); return; }
+    if (!up && install_loader()) { ui_msg("Instalace", "Na C: se nepodařilo uložit zavaděč pro UEFI.\nJe tam dost místa?", true); return; }
     log_event("AUDIT", "INSTALL %s %s", dst->bus, dst->model);
     disk_flush();
     ui_push();

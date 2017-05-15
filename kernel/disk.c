@@ -8,7 +8,7 @@ Disk *sys_disk;                                     /* z ceho system bezi; NULL 
 u32  sys_base, sys_kernel, disk_rd, disk_wr;
 bool sys_media;
 static u8 dma[65536] __attribute__((aligned(4096)));
-static u8 pool[768 * 1024] __attribute__((aligned(4096)));
+static u8 pool[1536 * 1024] __attribute__((aligned(4096)));
 static u32 used;
 
 static u32 rd32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
@@ -103,6 +103,8 @@ void disk_init(void)
     sys_kernel = rd32(vbr + 494);
     sys_media = vbr[500];
 
+    Disk *ram = efi_ramdisk();                      /* svazek uz je v pameti */
+    if (ram) sys_base = 0;
     bool only_bios = bios_shift();
     int nb = bios_disks(bd, 8);                     /* cist se musi driv, nez radice prevezmou ovladace */
     bool ok[8];
@@ -126,6 +128,7 @@ void disk_init(void)
         if (!hit && ndisks < MAXDISK) { disks[ndisks] = bd[i]; hit = &disks[ndisks++]; }
         if (hit && bd[i].a == vbr[501]) sys_disk = hit;
     }
+    if (ram) sys_disk = ram;
     if (sys_disk && !same_volume(sys_disk, vbr)) sys_disk = NULL;
     for (int i = 0; i < ndisks && !sys_disk; i++) if (same_volume(&disks[i], vbr)) sys_disk = &disks[i];
     for (int i = 0; i < ndisks; i++) {

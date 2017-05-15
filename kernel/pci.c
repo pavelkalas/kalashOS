@@ -29,13 +29,13 @@ void pci_init(void)
     }
 }
 
-/* adresa pameti zarizeni; 0 = neni, je to port, nebo lezi nad 4 GB */
+/* adresa pameti zarizeni; 0 = neni, nebo je to port */
 u32 pci_bar(const PciDev *d, int i)
 {
     u32 v = pci_read(d->a + 0x10 + i * 4);
     if (v & 1) return 0;
-    if ((v & 6) == 4 && pci_read(d->a + 0x14 + i * 4)) return 0;
-    return v & ~15u;
+    u32 hi = (v & 6) == 4 ? pci_read(d->a + 0x14 + i * 4) : 0;
+    return hi ? map_device(v & ~15u, hi, 65536, false) : v & ~15u;
 }
 
 u16 pci_port(const PciDev *d, int i)

@@ -1311,7 +1311,9 @@ void shell_run(bool safe)
     if (auth_notice[0]) kerr("%s\n", auth_notice);
     session_start();
     session_offer();
-    if (sys_media && !safe && ui_ask("Instalační médium", "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
+    if (sys_media && !safe && ui_ask("Instalační médium", efi.magic ? "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
+                                     "Později ho nainstaluje příkaz INSTALL. Bez instalace se\nzměny souborů po vypnutí ztratí."
+                                   : "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
                                      "Později ho nainstaluje příkaz INSTALL.", "Nainstalovat|Jen vyzkoušet", false) == 0) install_run();
     echo_on = true;
     kbd_break = false;

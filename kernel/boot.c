@@ -71,7 +71,7 @@ static void logo(int alpha)                         /* alpha 0-256 */
         int v = logo_rle[i] >> 4;
         for (int n = (logo_rle[i] & 15) + 1; n; n--) {
             u32 c = x < LOGO_TEXT ? blend(0x5CD6F5, 0x2A5BD7, (x + y) * 256 / (LOGO_TEXT + LOGO_H)) : x < LOGO_OS ? 0xF1F4FA : 0x6FC9F2;
-            fb[(ly + y) * fs + lx + x] = blend(bg, c, v * alpha / 15);
+            fb[(ly + y) * fs + lx + x] = blend(bg, v_rgb(c), v * alpha / 15);
             if (++x == LOGO_W) { x = 0; y++; }
         }
     }
@@ -99,7 +99,7 @@ static void spinner(u32 t, int alpha)               /* sest tecek po kruznici, d
                 for (int b = 64; b; b >>= 1) if ((r + b) * (r + b) <= q) r += b;
                 int cov = 56 + 8 - r;               /* polomer 3,5 bodu, okraj vyhlazeny */
                 if (cov <= 0 || x < 0 || y < 0 || x >= SPIN || y >= SPIN) continue;
-                img[y * SPIN + x] = blend(img[y * SPIN + x], 0xDCE6F5, (cov > 16 ? 16 : cov) * alpha / 16);
+                img[y * SPIN + x] = blend(img[y * SPIN + x], v_rgb(0xDCE6F5), (cov > 16 ? 16 : cov) * alpha / 16);
             }
     }
     for (int y = 0; y < SPIN; y++) for (int x = 0; x < SPIN; x++) fb[(sy + y) * fs + sx + x] = img[y * SPIN + x];
@@ -187,6 +187,7 @@ void kmain(void)
     char n[16], n2[16];
     extern u8 __image_end[], __bss_end[];
     cpu_init();
+    efi_init();
     bios_init();
     kbd_init();
     __asm__ volatile("sti");
@@ -194,16 +195,18 @@ void kmain(void)
     probe_cpu();
     klog("mem: %s KB celkem, jádro %u KB, statická data %u KB", fmt_num(mem_total_kb(), n), ((u32)__image_end - 0x10000) / 1024,
          ((u32)__bss_end - 0x100000) / 1024);
-    klog("irq: PIC přesměrován na vektory 0x20-0x2F, časovač 100 Hz");
+    klog(efi.magic ? "irq: start z UEFI, časovač v procesoru, 100 Hz" : "irq: PIC přesměrován na vektory 0x20-0x2F, časovač 100 Hz");
     DateTime t;
     rtc_read(&t);
     klog("rtc: %02d.%02d.%d %02d:%02d:%02d", t.day, t.mon, t.year, t.hour, t.min, t.sec);
 
     pci_init();
+    if (efi.magic) xhci_init();
     disk_init();
     if (!sys_disk) klog("disk: disk se systémem se nepodařilo najít");
     int r = fs_init(), sr = E_IO;
     if (!r) klog("fat16: svazek %s, %s KB, volno %s KB", fs_label, fmt_num(fs_total() / 1024, n), fmt_num(fs_free() / 1024, n2));
+    if (!r && sys_base && !sys_media) install_loader();     /* po aktualizaci disku vymenit i zavadec pro UEFI */
     settings_defaults(&cfg);
     if (!r) sr = settings_load(&cfg);
     klog(sr ? "cfg: vlastní nastavení není, platí výchozí" : "cfg: načteno \\SYSTEM\\SETTINGS.CFG");
@@ -216,7 +219,7 @@ void kmain(void)
     else { verbose = true; log_draw(); }
 
     probe_pci();
-    klog("kbd: řadič i8042, klávesnice PS/2");
+    if (!efi.magic) klog("kbd: řadič i8042, klávesnice PS/2");
     unit(!r, r ? "Souborový systém nelze připojit, soubory nebudou dostupné" : "Připojen svazek C:");
     bool nic = net_init();
     if (nic) klog("e1000: %02X:%02X:%02X:%02X:%02X:%02X, linka %s", net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5],

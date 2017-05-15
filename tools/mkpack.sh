@@ -8,7 +8,10 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 : > "$OUT"
 for f in "$@"; do
-    tr -d '\r' < "$f" | iconv -f UTF-8 -t CP852 > "$tmp"
+    case $f in
+        *.efi) cp "$f" "$tmp"; f=$(basename "$f" | tr a-z A-Z) ;;       # zavadec pro UEFI beze zmeny
+        *) tr -d '\r' < "$f" | iconv -f UTF-8 -t CP852 > "$tmp" ;;
+    esac
     n=$(stat -c %s "$tmp")
     printf '%-512s' "KPAK $(basename "$f") $n " >> "$OUT"
     cat "$tmp" >> "$OUT"

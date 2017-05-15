@@ -91,6 +91,7 @@ static int save(const Settings *s)
         else if (keys[i].kind == K_TEXT) n += snprintf(t + n, sizeof t - n, "%s\r\n", (const char *)f);
         else n += snprintf(t + n, sizeof t - n, keys[i].kind == K_HEX ? "%02X\r\n" : "%d\r\n", *(const int *)f);
     }
+    install_mode(s->res_w, s->res_h);
     return sys_write(PATH, t, n);
 }
 

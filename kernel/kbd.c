@@ -88,9 +88,10 @@ static void push_special(u16 k)
     push(k);
 }
 
-void kbd_irq(void)
+void kbd_irq(void) { kbd_scan(inb(0x60)); }
+
+void kbd_scan(u8 sc)
 {
-    u8 sc = inb(0x60);
     if (sc == 0xE0) { ext = true; return; }
     if (sc == 0xE1) return;
     bool e = ext, down = !(sc & 0x80);
@@ -184,7 +185,7 @@ bool kbd_down(int k)
 
 void kbd_init(void)
 {
-    while (inb(0x64) & 1) inb(0x60);
+    for (int i = 0; i < 64 && inb(0x64) & 1; i++) inb(0x60);
 }
 
 bool kbd_hit(void) { return qhead != qtail; }

@@ -36,6 +36,7 @@ static void clear(void) { memset((void *)R, 0, sizeof *R); }
 
 void bios_init(void)
 {
+    if (efi.magic) return;
     memcpy((void *)low(0x8000), real_bin, real_end - real_bin);
     for (int i = 0; i < 8; i++) {                   /* PIC zustava presmerovany, obsluha BIOSu se posune za nim */
         L32((0x20 + i) * 4) = L32((0x08 + i) * 4);
@@ -79,6 +80,7 @@ static int rw13(Disk *d, u32 lba, u32 n, void *buf, bool wr)
 int bios_disks(Disk *out, int max)
 {
     int n = 0;
+    if (efi.magic) return 0;
     for (int i = 0; i < *low(0x475) && n < max; i++) {
         Disk *d = &out[n];
         clear();
@@ -111,6 +113,7 @@ u32 bios_video(int *w, int *h, int *stride)
     static u16 modes[256];
     int nm = 0, best = -1, bw = 0, bh = 0, bs = 0;
     u32 base = 0;
+    if (efi.magic) return 0;
     volatile u16 *p = (u16 *)low(LOW);
     p[0] = 'V' | 'B' << 8; p[1] = 'E' | '2' << 8;
     clear();
@@ -143,6 +146,7 @@ u32 bios_video(int *w, int *h, int *stride)
 /* ---- vypnuti ---- */
 void bios_apm_off(void)
 {
+    if (efi.magic) return;
     static const u16 seq[][3] = { { 0x5301, 0, 0 }, { 0x530E, 0, 0x0102 }, { 0x5307, 1, 3 } };
     for (int i = 0; i < 3; i++) {
         clear();
@@ -151,4 +155,4 @@ void bios_apm_off(void)
     }
 }
 
-bool bios_shift(void) { return *low(0x417) & 3; }   /* pri startu se drzel Shift */
+bool bios_shift(void) { return !efi.magic && *low(0x417) & 3; }   /* pri startu se drzel Shift */

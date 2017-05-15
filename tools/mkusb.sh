@@ -13,6 +13,9 @@ trap 'rm -rf "$tmp"' EXIT
 V=$tmp/vol
 mkfs.fat -C -F 16 -R $RSV -s 4 -h $PART -n KALASHOS "$V" $(( SECS / 2 )) >/dev/null
 sh "$HERE/addfiles.sh" "$V" >/dev/null
+MTOOLSRC=/dev/null; export MTOOLSRC
+mmd -i "$V" ::/EFI ::/EFI/BOOT
+mcopy -i "$V" "$(dirname "$KERNEL")/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
 put() { dd if="$1" of="$2" bs=1 skip="$3" seek="$4" count="$5" conv=notrunc status=none; }
 bin() { printf "$1" > "$tmp/b"; put "$tmp/b" "$2" 0 "$3" "$4"; }
 put "$BOOT" "$V" 0 0 3
@@ -25,8 +28,8 @@ dd if="$PAK" of="$V" bs=512 seek=$(( KREL + KMAX )) conv=notrunc status=none
 rm -f "$IMG"
 truncate -s $(( (PART + SECS + 34) * 512 )) "$IMG"
 dd if="$MBR" of="$IMG" conv=notrunc status=none
-# aktivni oddil FAT16 od sektoru 2048 (0x800), 131072 sektoru (0x20000)
-bin '\200\376\377\377\016\376\377\377\000\010\000\000\000\000\002\000' "$IMG" 446 16
+# aktivni oddil typu EFI (FAT16) od sektoru 2048 (0x800), 131072 sektoru (0x20000)
+bin '\200\376\377\377\357\376\377\377\000\010\000\000\000\000\002\000' "$IMG" 446 16
 head -c 4 /dev/urandom > "$tmp/b"; put "$tmp/b" "$IMG" 0 440 4
 dd if="$V" of="$IMG" bs=512 seek=$PART conv=notrunc status=none
 echo "$IMG hotovo"

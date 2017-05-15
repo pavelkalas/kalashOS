@@ -4,6 +4,9 @@
 
 #define N (SCR_W * SCR_H)
 #define MAXN (MAX_W * MAX_H)
+static const u8 font_rom[256][16] = {
+#include "font.inc"
+};
 static int fb_w, fb_h, fb_s;                /* rozmery a skutecna delka radku v bodech */
 const char *v_kind = "VGA";
 int scr_w = 80, scr_h = 25;
@@ -54,6 +57,7 @@ static void glyph(u8 dst, u8 base, int accent)
 
 static void font_init(void)
 {
+    if (efi.magic) { memcpy(font, font_rom, sizeof font); return; }     /* karta neni v rezimu VGA */
     static const struct { const char *dst, *base; int acc; } sets[] = {
         { "ýÁÍÓÚÝ", "yAIOUY", ACUTE },
         { "čďěňřšťžČĎĚŇŘŠŤŽ", "cdenrstzCDENRSTZ", CARON },
@@ -86,7 +90,7 @@ static void palette_init(void)
     for (int i = 0; i < 16; i++) {
         outb(0x3C8, i == 6 ? 0x14 : i < 8 ? i : 0x30 + i);      /* mapovani barev v rezimu 3 */
         for (int c = 0; c < 3; c++) outb(0x3C9, rgb[i][c]);
-        pal32[i] = rgb[i][0] * 255 / 63 << 16 | rgb[i][1] * 255 / 63 << 8 | rgb[i][2] * 255 / 63;
+        pal32[i] = v_rgb(rgb[i][0] * 255 / 63 << 16 | rgb[i][1] * 255 / 63 << 8 | rgb[i][2] * 255 / 63);
     }
 }
 
@@ -137,14 +141,32 @@ static void gfx_bochs(int w, int h)                 /* QEMU, Bochs, VirtualBox: 
     v_kind = "Bochs VBE";
 }
 
+u32 v_rgb(u32 c)                                    /* nektere karty pod UEFI maji prohozenou cervenou a modrou */
+{
+    return efi.stride >> 31 ? (c & 0xFF00) | (c >> 16 & 255) | (c & 255) << 16 : c;
+}
+
 static void gfx_init(int w, int h)
 {
     int s;
     fb = NULL;
+    if (efi.magic) {                                /* rozliseni uz nastavil zavadec */
+        s = efi.stride & 0x7FFFFFFF;
+        w = (int)efi.w > MAX_W * 8 ? MAX_W * 8 : (int)efi.w;
+        h = (int)efi.h > MAX_H * 16 ? MAX_H * 16 : (int)efi.h;
+        static u32 at;
+        if (!at) at = map_device(efi.fb, efi.fb_hi, efi.h * s * 4, true);
+        if (!at) return;
+        gfx_start(at, efi.w, efi.h, s);             /* smazat cely, kreslit doprostred */
+        gfx_start(at + ((efi.h - h) / 2 * s + (efi.w - w) / 2) * 4, w, h, s);
+        v_kind = "UEFI";
+        return;
+    }
     gfx_bochs(w, h);
     if (fb) return;
     u32 base = bios_video(&w, &h, &s);              /* skutecne karty: VESA BIOS; kdyz neumi ani to, zustane text */
     if (!base) { scr_w = 80; scr_h = 25; return; }
+    base = map_device(base, 0, s * h * 4, true);    /* skutecna karta: rychlejsi zapis */
     gfx_start(base, w, h, s);
     v_kind = "VESA BIOS";
 }

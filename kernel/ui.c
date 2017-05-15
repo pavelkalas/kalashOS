@@ -170,6 +170,7 @@ void (*ui_idle_hook)(void);
 void ui_idle(void)
 {
     net_poll();
+    xhci_poll();
     if (ui_idle_hook) { ui_idle_hook(); return; }
     static u32 last;
     static bool cz, caps;
