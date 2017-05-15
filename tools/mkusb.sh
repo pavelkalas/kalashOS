@@ -4,7 +4,7 @@
 # s 2048 vyhrazenymi sektory, kde je od 8. jadro a za nim slovniky.
 set -e
 BOOT=$1 MBR=$2 KERNEL=$3 IMG=$4
-PART=2048 RSV=2048 KREL=8 KMAX=896 SECS=131072
+PART=2048 RSV=2048 KREL=8 KMAX=896 SECS=${SECS:-131072}      # 64 MB; pro CD mene (Makefile)
 PAK=$(dirname "$KERNEL")/data.pak
 HERE=$(dirname "$0")
 [ "$(stat -c %s "$KERNEL")" -le $(( KMAX * 512 )) ] || { echo "Kernel je moc velky" >&2; exit 1; }
@@ -28,8 +28,9 @@ dd if="$PAK" of="$V" bs=512 seek=$(( KREL + KMAX )) conv=notrunc status=none
 rm -f "$IMG"
 truncate -s $(( (PART + SECS + 34) * 512 )) "$IMG"
 dd if="$MBR" of="$IMG" conv=notrunc status=none
-# aktivni oddil typu EFI (FAT16) od sektoru 2048 (0x800), 131072 sektoru (0x20000)
-bin '\200\376\377\377\357\376\377\377\000\010\000\000\000\000\002\000' "$IMG" 446 16
+# aktivni oddil typu EFI (FAT16) od sektoru 2048 (0x800), delka SECS
+bin '\200\376\377\377\357\376\377\377\000\010\000\000' "$IMG" 446 12
+bin "$(printf '\\%03o\\%03o\\%03o\\%03o' $(( SECS & 255 )) $(( SECS >> 8 & 255 )) $(( SECS >> 16 & 255 )) $(( SECS >> 24 )))" "$IMG" 458 4
 head -c 4 /dev/urandom > "$tmp/b"; put "$tmp/b" "$IMG" 0 440 4
 dd if="$V" of="$IMG" bs=512 seek=$PART conv=notrunc status=none
 echo "$IMG hotovo"

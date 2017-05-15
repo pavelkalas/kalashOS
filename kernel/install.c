@@ -302,6 +302,24 @@ static bool make_vbr(u8 *v, const u8 *old, u32 lba, u32 secs)
     return true;
 }
 
+/* ucet spravce zapise bezny FAT ovladac: nova instalace se na chvili stane jednotkou C: */
+static bool add_admin(void)
+{
+    Disk *d = sys_disk;
+    u32 base = sys_base;
+    disk_flush();
+    sys_disk = dst;
+    sys_base = vol;
+    int r = fs_init();
+    if (!r) r = auth_admin_store();
+    disk_flush();
+    sys_disk = d;
+    sys_base = base;
+    if (fs_init()) r = E_IO;
+    if (r) error = "Účet správce se nepodařilo uložit.";
+    return !r;
+}
+
 static bool install(u32 secs)
 {
     static u8 v[512], m[512];
@@ -325,7 +343,7 @@ static bool install(u32 secs)
     if (!copy_system(vol) || !copy_dir("\\", vol + RSV + 2 * fatn, ROOTN / 16, 0, 0, &none)) return false;
     strlcpy(what, "Dokončování", sizeof what);
     if (!put(vol + RSV, fatn, fat) || !put(vol + RSV + fatn, fatn, fat)) return false;
-    if (!make_vbr(v, NULL, vol, secs) || !put(vol, 1, v)) return false;
+    if (!make_vbr(v, NULL, vol, secs) || !put(vol, 1, v) || !add_admin()) return false;
 
     memcpy(m, mbr_bin, 512);                        /* az nakonec: nedokoncena instalace nesmi startovat */
     wr32(m + 440, rand32());
@@ -375,6 +393,7 @@ void install_run(void)
         up = r == 0;
     }
     if (!up) {
+        if (!auth_admin_ask()) return;
         snprintf(text, sizeof text, "Z disku se NENÁVRATNĚ SMAŽE VŠECHNO, i jiné systémy:\n\n%s %s, %s\n\nTeď je na něm:\n%s",
                  dst->bus, dst->model, disk_size(dst, s, sizeof s), old);
         if (ui_ask("Smazat celý disk?", text, "Zpět|Pokračovat", true) != 1) return;
@@ -402,6 +421,6 @@ void install_run(void)
         ui_msg("Instalace se nepovedla", text, true);
         return;
     }
-    if (ui_ask("Hotovo", sys_media ? "KalashOS je na disku.\n\nVytáhněte instalační flashku a restartujte počítač.\nKdyby naběhl jiný systém, vyberte tento disk v BIOSu jako první."
+    if (ui_ask("Hotovo", sys_media ? "KalashOS je na disku.\n\nVytáhněte instalační médium a restartujte počítač.\nKdyby naběhl jiný systém, vyberte tento disk v BIOSu jako první."
                                    : "KalashOS je na disku.\n\nPo restartu vyberte tento disk v BIOSu jako první.", "Restartovat|Zpět do systému", false) == 0) reboot();
 }

@@ -1,4 +1,4 @@
-KalashOS Enterprise Edition 4.1
+KalashOS 4.2
 ===============================
 
 Rychlý start:

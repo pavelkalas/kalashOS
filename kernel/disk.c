@@ -103,6 +103,7 @@ void disk_init(void)
     sys_kernel = rd32(vbr + 494);
     sys_media = vbr[500];
 
+    if (sys_media && vbr[500] == 2 && !efi.magic) bios_cd(vbr[501], vbr[19] | vbr[20] << 8 ? (u32)(vbr[19] | vbr[20] << 8) : rd32(vbr + 32));
     Disk *ram = efi_ramdisk();                      /* svazek uz je v pameti */
     if (ram) sys_base = 0;
     bool only_bios = bios_shift();

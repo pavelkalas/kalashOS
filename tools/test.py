@@ -57,8 +57,8 @@ class VM:
             for k in seq:
                 try:
                     self.hold(k, down)
-                except (OSError, ValueError):           # stisk pocitac vypnul, pusteni uz nema kdo prijmout
-                    if down:
+                except (OSError, ValueError, RuntimeError):  # stisk pocitac vypnul, odpoved uz neprijde
+                    if self.p.wait(timeout=5):
                         raise
                     return
                 time.sleep(self.gap)
@@ -203,7 +203,8 @@ def run_part(part):
                 print(vm.screen())
                 vm.shot('chyba-' + name)
             radky = [x.lineno for x in traceback.extract_tb(e.__traceback__) if x.name not in ('wait', 'check')]
-            return f'{name} (radek {radky[-1]}): {type(e).__name__}: {e}'
+            kod = f' (QEMU skoncilo, kod {vm.p.poll()})' if vm and vm.p.poll() is not None else ''
+            return f'{name} (radky {radky}): {type(e).__name__}: {e}{kod}'
         finally:
             if vm and vm.p.poll() is None:
                 vm.p.kill()
@@ -572,7 +573,7 @@ write("t1.txt", "jedna\ndva")
 append("t1.txt", "\ntri")
 print("G", len(split(read("t1.txt"), "\n")), exists("t1.txt"), size("t1.txt"), files("T1.*"))
 remove("t1.txt")
-print("H", exists("t1.txt"), find(output("ver"), "Enterprise") > 0)
+print("H", exists("t1.txt"), find(output("ver"), "KalashOS") > 0)
 velke = array(1000, 1)
 n = 0
 for k = 1 to 30000 { n += velke[k % 1000] }
@@ -1316,7 +1317,7 @@ def zalozky(vm):
     check(True, 'funkci lze zadat znovu')
     rekni('neni(1)', '\nNeznámá funkce neni\nKS C:')
     rekni('1 / 0', '\nDělení nulou\nKS C:')
-    rekni('ver', 'KalashOS Enterprise')
+    rekni('ver', 'KalashOS, verze')
     rekni('zaloha', 'ZALOHA')
     rekni('x', '>x\n20\n')
     check(True, 'prikazy shellu, skripty a chyby v KalashScriptu')
@@ -2274,6 +2275,33 @@ RADICE = {
 }
 
 
+def spravce(vm, chyby=False):
+    """Pri instalaci: ucet admin s heslem."""
+    s = vm.wait('Účet správce')
+    check('admin' in s, 'instalace chce ucet spravce', s)
+    if chyby:
+        vm.type('abc\n')
+        vm.wait('aspoň 4 znaků')
+        vm.type('d\njine\n')
+        vm.wait('Hesla se neshodují')
+        vm.keys('esc')
+        vm.wait('PŘIPRAVEN')
+        vm.type('install\n')
+        vm.wait('Na který disk')
+        vm.key('ret')
+        vm.wait('Účet správce')
+        vm.shot('33-spravce')
+    vm.type('tajne\ntajne\n')
+
+
+def prihlas(vm):
+    """Nainstalovany system pusti dovnitr jen spravce."""
+    s = vm.wait('Přihlaste se', 60)
+    check('Vítejte!' not in s, 'bez hesla se dovnitr neda', s)
+    vm.type('admin\ntajne\n')
+    vm.wait('Vítejte!', 20)
+
+
 def flashka(tmp):
     img = os.path.join(tmp, 'usb.img')
     b = os.path.dirname(KERNEL)
@@ -2301,6 +2329,7 @@ def zkus_instalaci(name, shot=None):
             s = vm.wait('Na který disk')
             check(f' {sbernice} ' in s and '300 MB' in s, f'{name}: disk nalezen jako {sbernice}', s)
             vm.key('ret')
+            spravce(vm, name == 'nvme')
             s = vm.wait('NENÁVRATNĚ')
             if name in ('sata', 'usb'):
                 check('100 MB EFI systém' in s and 'Windows' in s, name + ': varovani ukaze oddily GPT', s)
@@ -2317,7 +2346,7 @@ def zkus_instalaci(name, shot=None):
             r = subprocess.run(['fsck.fat', '-n', v], capture_output=True, text=True)
             check(r.returncode == 0, name + ': fsck.fat bez chyb', r.stdout + r.stderr)
             vm = VM(t, tmp, disk=cil)
-            vm.wait('Vítejte!', 60)
+            prihlas(vm)
             vm.wait('PŘIPRAVEN')
             vm.key('f12')
             check(f'({sbernice})' in vm.cmd('vol'), name + ': nainstalovany system nastartoval', vm.screen())
@@ -2388,6 +2417,7 @@ def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
             vm.key('ret')
             vm.wait('Na který disk')
             vm.key('ret')
+            spravce(vm)
             vm.wait('NENÁVRATNĚ')
             vm.keys('right', 'ret')
             vm.wait('napište SMAZAT')
@@ -2396,11 +2426,11 @@ def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
             vm.key('ret')
             check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: instalace a restart')
             vm = VM(t, tmp, disk=disk, uefi=True, extra=klavesnice)
-            vm.wait('Vítejte!', 60)
+            prihlas(vm)
             vm.wait('PŘIPRAVEN')
             pripoj()
             vm.key('f12')
-            check('start z UEFI' in vm.cmd('dmesg'), f'UEFI {cil}: start z disku')
+            check('start z UEFI' in vm.cmd('dmesg', 'start z UEFI'), f'UEFI {cil}: start z disku')
             vm.type('echo zapsano > novy.txt\n')
             vm.wait('PŘIPRAVEN')
             check('\nzapsano' in vm.cmd('type novy.txt', '\nzapsano'), f'UEFI {cil}: zapis')
@@ -2420,14 +2450,14 @@ def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
             vm.p.kill()
             vm.p.wait()
             vm = VM(t, tmp, disk=disk, uefi=True, extra=klavesnice, size=(160, 50))
-            vm.wait('Vítejte!', 60)
+            prihlas(vm)
             vm.wait('PŘIPRAVEN')
             pripoj()
-            check('UEFI, 1280x800x32' in vm.cmd('dmesg'), f'UEFI {cil}: rozliseni ze SETTINGS')
+            check('UEFI, 1280x800x32' in vm.cmd('dmesg', 'UEFI, 1280x800x32'), f'UEFI {cil}: rozliseni ze SETTINGS')
             vm.type('exit\n')
             check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: vypnuti')
             vm = VM(t, tmp, disk=disk, size=(160, 50))
-            vm.wait('Vítejte!', 60)
+            prihlas(vm)
             vm.wait('PŘIPRAVEN')
             vm.key('f12')
             check('\nzapsano' in vm.cmd('type novy.txt', '\nzapsano'), f'UEFI {cil}: tentyz disk startuje i z BIOSu')
@@ -2439,6 +2469,72 @@ def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
             if vm.p.poll() is None:
                 vm.p.kill()
                 vm.p.wait()
+
+
+def zkus_cd(name, args, uefi, znovu):
+    """Instalacni CD (nebo totez na flashce): start, zapis do svazku v pameti, instalace a start z disku."""
+    with tempfile.TemporaryDirectory() as tmp:
+        t, b = os.path.join(tmp, 'cil.img'), os.path.dirname(KERNEL)
+        raw, iso = os.path.join(tmp, 'cd.raw'), os.path.join(tmp, 'k.iso')
+        subprocess.run(['sh', HERE + '/mkusb.sh', BOOT, b + '/mbr.bin', KERNEL, raw], check=True, stdout=subprocess.DEVNULL, env={**os.environ, 'SECS': '32768'})
+        subprocess.run([sys.executable, HERE + '/mkiso.py', raw, b + '/cdboot.bin', iso], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['truncate', '-s', '300M', t], check=True)
+        cil = ['-device', 'virtio-scsi-pci,id=cil', '-drive', f'file={t},format=raw,if=none,id=t', '-device', 'scsi-hd,drive=t,bus=cil.0,bootindex=2']
+        cd = ['-drive', f'file={iso},format=raw,if=none,id=c,readonly=on', *args]
+        vm = VM(iso, tmp, disk=cd + cil, uefi=uefi, extra=('-m', '256'))
+        try:
+            vm.wait('Jen vyzkoušet', 60)
+            vm.keys('right', 'ret', 'f12')
+            vm.wait('PŘIPRAVEN')
+            if 'usb-storage' not in ' '.join(args) or uefi:
+                s = vm.cmd('disks')
+                check('RAM' in s and 'běží z něj systém' in s, name + ': system bezi z pameti', s)
+                vm.type('echo zapsano > novy.txt\n')
+                vm.wait('PŘIPRAVEN')
+                check('\nzapsano' in vm.cmd('type novy.txt', '\nzapsano'), name + ': zapis do pameti')
+            vm.type('install\n')
+            vm.wait('Na který disk')
+            vm.key('ret')
+            spravce(vm)
+            vm.wait('NENÁVRATNĚ')
+            vm.keys('right', 'ret')
+            vm.wait('napište SMAZAT')
+            vm.type('smazat\n')
+            vm.wait('Vytáhněte', 60)
+            vm.key('ret')
+            check(vm.p.wait(timeout=15) == 0, name + ': instalace a restart')
+            for u in znovu:
+                vm = VM(t, tmp, disk=cil, uefi=u)
+                prihlas(vm)
+                vm.p.kill()
+                vm.p.wait()
+                check(True, f'{name}: start z disku pres {"UEFI" if u else "BIOS"}')
+        except Exception:
+            if vm.p.poll() is None:
+                vm.shot('chyba-cd')
+            raise
+        finally:
+            if vm.p.poll() is None:
+                vm.p.kill()
+                vm.p.wait()
+
+
+def cd(vm):
+    zkus_cd('CD IDE', ['-device', 'ide-cd,drive=c,bus=ide.1,bootindex=1'], False, [False])
+    zkus_cd('CD AHCI', ['-device', 'ahci,id=s', '-device', 'ide-cd,drive=c,bus=s.0,bootindex=1'], False, [False])
+
+
+def cd2(vm):
+    zkus_cd('CD VirtIO SCSI', ['-device', 'virtio-scsi-pci,id=s', '-device', 'scsi-cd,drive=c,bus=s.0,bootindex=1'], False, [False])
+    zkus_cd('ISO na flashce', ['-device', 'qemu-xhci,id=s', '-device', 'usb-storage,drive=c,bus=s.0,bootindex=1'], False, [False])
+
+
+def cd_uefi(vm):
+    zkus_cd('CD UEFI', ['-device', 'ide-cd,drive=c,bus=ide.1,bootindex=1'], True, [False, True])
+
+
+def cd_uefi2(vm):
+    zkus_cd('ISO na flashce UEFI', ['-device', 'qemu-xhci,id=s', '-device', 'usb-storage,drive=c,bus=s.0,bootindex=1'], True, [True])
 
 
 def uefi(vm):
@@ -2457,13 +2553,13 @@ def uefi3(vm):
 PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
          jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
-         server, uefi, uefi2, uefi3]
+         server, cd, cd2, uefi, uefi2, uefi3, cd_uefi, cd_uefi2]
 TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]
 AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_restartu, inteligence: inteligence_po, autorun: autorun_po, relace: relace_po,
          relace_text: relace_text_po, relace_ucty: relace_ucty_po}
 if not os.path.exists(OVMF + '/OVMF_CODE_4M.fd'):
     print('Testy UEFI se preskakuji, chybi balicek ovmf')
-    PARTS = [p for p in PARTS if p not in (uefi, uefi2, uefi3)]
+    PARTS = [p for p in PARTS if p not in (uefi, uefi2, uefi3, cd_uefi, cd_uefi2)]
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()

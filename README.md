@@ -1,4 +1,4 @@
-# KalashOS Enterprise Edition
+# KalashOS
 
 Malý operační systém ve stylu MS-DOS pro x86 PC. Bootuje z vlastního zavaděče,
 běží v 32bitovém chráněném režimu ve volitelném rozlišení (výchozí 1024×768, 128×48 znaků), ukládá
@@ -13,6 +13,7 @@ Ve Windows stačí `run.bat`. Ve WSL/Linuxu:
     make test       # automatický test v QEMU
     make samples    # doplní ukázkové skripty na existující disk (KalashOS nesmí běžet)
     make usb        # kalashos-usb.img, instalační obraz na flashku
+    make iso        # kalashos.iso, instalační CD (ve Windows isogen.bat)
     make newdisk    # nový prázdný disk (SMAŽE soubory uložené v KalashOS)
 
 Disk je soubor `kalashos.img`. Nový build v něm vymění jen zavaděč a kernel,
@@ -37,10 +38,15 @@ a dávky `.BAT` s parametry `%1`–`%9`; po startu se spustí `AUTOEXEC.BAT`.
 ## Instalace na skutečný disk
 
 `make usb` vyrobí `kalashos-usb.img`. Zapište ho na flashku (Rufus v režimu DD, balenaEtcher nebo `dd`)
-a počítač z ní spusťte. Startuje z UEFI i ze staršího BIOSu, pod UEFI je potřeba vypnout
+a počítač z ní spusťte. Do virtuálního počítače nebo na CD je `kalashos.iso`, vyrobí ho `isogen.bat` (nebo `make iso`); jde zapsat i na flashku.
+Obojí obsahuje čistý systém s ukázkami, ne soubory z `kalashos.img`. Z CD běží systém v paměti (aspoň 96 MB)
+a bez instalace se změny ztratí.
+
+Obojí startuje z UEFI i ze staršího BIOSu, pod UEFI je potřeba vypnout
 Secure Boot. Systém nabídne instalaci; později ji spustí příkaz `INSTALL`, funguje i mezi
 disky virtuálního počítače. **Instalace smaže celý vybraný disk**, i Windows. Nejdřív proto ukáže, co na něm je,
-a chce napsat `SMAZAT`. Když už na disku KalashOS je, umí vyměnit jen systém a soubory nechat.
+a chce napsat `SMAZAT`. Před tím si vytvoříte účet správce: jméno `admin` je dané, zadáte jen heslo, kterým se pak do
+nainstalovaného systému přihlásíte. Když už na disku KalashOS je, umí vyměnit jen systém a soubory nechat.
 
 Disk dostane MBR a jeden oddíl FAT16 (nejvýš 2 GB), zkopíruje se systém i všechny soubory z C:. Každý zápis
 se hned přečte zpátky a porovná. `DISKS` vypíše disky a co na nich je. Vlastní ovladače jsou pro:
@@ -224,6 +230,7 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/web.c       HTTP server
     kernel/cpu.c       přerušení, časovač, RTC, vypnutí
     kernel/video.c     obraz Bochs VBE / VGA text, blikání, česká písmena, terminál
+    boot/cdboot.asm    zavaděč z CD pro BIOS, ISO skládá tools/mkiso.py
     kernel/kbd.c       klávesnice PS/2
     kernel/efi.c       běh bez BIOSu: časovač v procesoru, stránkování pro zařízení nad 4 GB
     kernel/xhci.c      USB klávesnice pod UEFI

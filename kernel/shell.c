@@ -546,7 +546,7 @@ static void c_time(Args *a)
     kprintf("Aktuální čas: %02d:%02d:%02d\n", t.hour, t.min, t.sec);
 }
 
-static void c_ver(Args *a) { (void)a; kprintf("\n%s %s, verze %s\n\n", OS_NAME, OS_EDITION, OS_VER); }
+static void c_ver(Args *a) { (void)a; kprintf("\n%s, verze %s\n\n", OS_NAME, OS_VER); }
 
 static void c_vol(Args *a)
 {
@@ -1311,7 +1311,7 @@ void shell_run(bool safe)
     if (auth_notice[0]) kerr("%s\n", auth_notice);
     session_start();
     session_offer();
-    if (sys_media && !safe && ui_ask("Instalační médium", efi.magic ? "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
+    if (sys_media && !safe && ui_ask("Instalační médium", efi.ram ? "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
                                      "Později ho nainstaluje příkaz INSTALL. Bez instalace se\nzměny souborů po vypnutí ztratí."
                                    : "Systém běží z instalačního média.\nChcete ho nainstalovat na disk tohoto počítače?\n\n"
                                      "Později ho nainstaluje příkaz INSTALL.", "Nainstalovat|Jen vyzkoušet", false) == 0) install_run();

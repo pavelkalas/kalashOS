@@ -134,7 +134,7 @@ void efi_init(void)
     ps2_start();
 }
 
-/* svazek nacteny do pameti z instalacni flashky */
+/* svazek nacteny do pameti z instalacni flashky nebo CD */
 static int ram_rw(Disk *d, u32 lba, u32 n, void *buf, bool wr)
 {
     u8 *a = (u8 *)d->a + lba * 512;
@@ -146,7 +146,7 @@ Disk *efi_ramdisk(void)
 {
     Disk *d = efi.ram ? disk_new("RAM", ram_rw, NULL) : NULL;
     if (!d) return NULL;
-    strlcpy(d->model, "Instalační flashka v paměti", sizeof d->model);
+    strlcpy(d->model, "Instalační médium v paměti", sizeof d->model);
     d->a = efi.ram;
     disk_add(d, efi.ram_secs, 0);
     return d;

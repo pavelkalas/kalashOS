@@ -106,6 +106,34 @@ int bios_disks(Disk *out, int max)
     return n;
 }
 
+/* svazek z CD do pameti hned za jadro; sektory CD maji 2048 bajtu a zacina v 512. (boot/cdboot.asm) */
+void bios_cd(int drive, u32 secs)
+{
+    extern u8 __bss_end[];
+    u32 to = ((u32)__bss_end + 0xFFFFF) & ~0xFFFFFu, n = (secs + 3) / 4;
+    if (to / 1024 + n * 2 + 1024 > bios_mem_kb) { klog("cd: málo paměti, systém z CD potřebuje aspoň 96 MB"); return; }
+    for (u32 i = 0; i < n; ) {
+        u32 k = n - i < 12 ? n - i : 12;
+        int try = 0;
+        for (; try < 5; try++) {
+            volatile u16 *p = (u16 *)low(0x8F00);
+            p[0] = 16; p[1] = k; p[2] = LOW; p[3] = 0; p[4] = 512 + i; p[5] = p[6] = p[7] = 0;
+            clear();
+            R->eax = 0x4200; R->edx = drive; R->esi = 0x8F00;
+            call(0x13);
+            if (!(R->flags & 1)) break;
+            clear();
+            R->edx = drive;
+            call(0x13);
+        }
+        if (try == 5) { klog("cd: sektor %u nejde přečíst", 512 + i); return; }
+        memcpy((void *)(to + i * 2048), (void *)low(LOW), k * 2048);
+        i += k;
+    }
+    efi.ram = to;
+    efi.ram_secs = n * 4;
+}
+
 /* ---- obraz ---- */
 /* Nastavi rozliseni w x h, nebo nejblizsi mensi. Vraci adresu obrazu, 0 = karta to neumi. */
 u32 bios_video(int *w, int *h, int *stride)

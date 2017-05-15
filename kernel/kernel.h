@@ -12,8 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "4.1"
-#define OS_EDITION "Enterprise Edition"
+#define OS_VER  "4.2"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -206,6 +205,7 @@ void pvscsi_init(void);
 extern u32 bios_mem_kb;
 void bios_init(void);
 int  bios_disks(Disk *out, int max);
+void bios_cd(int drive, u32 secs);      /* svazek z CD do pameti */
 u32  bios_video(int *w, int *h, int *stride);
 void bios_apm_off(void);
 bool bios_shift(void);
@@ -217,7 +217,7 @@ void efi_init(void);
 void efi_tick(void);
 void efi_eoi(void);
 u32  efi_usec(void);
-Disk *efi_ramdisk(void);
+Disk *efi_ramdisk(void);                 /* svazek v pameti (efi.ram), i z CD pod BIOSem */
 u32  map_device(u32 lo, u32 hi, u32 size, bool screen);     /* pamet zarizeni, i nad 4 GB; 0 = nejde */
 
 /* ---- xhci.c ---- */
@@ -319,6 +319,8 @@ const char *auth_name(int i);            /* i-ty ucet, NULL = konec */
 const char *auth_add(const char *name);
 const char *auth_del(const char *name);
 const char *auth_passwd(const char *name);
+bool auth_admin_ask(void);              /* ucet spravce pro instalaci */
+int  auth_admin_store(void);
 extern char auth_notice[100];            /* zprava po prihlaseni */
 
 typedef struct { u8 *b; u32 n, max; bool load, bad; } Ses;       /* relace: zapis, nebo cteni (load) */

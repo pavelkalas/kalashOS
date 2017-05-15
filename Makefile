@@ -13,7 +13,7 @@ SSLFLAGS := -Ithird_party/shim -I$(SSLDIR)/inc -I$(SSLDIR)/src -DBR_AES_X86NI=0 
 SSLOBJS  := $(patsubst $(SSLDIR)/src/%.c,$(B)/ssl/%.o,$(filter-out %/sysrng.c,$(shell find $(SSLDIR)/src -name '*.c')))
 OBJS     := $(B)/entry.o $(patsubst kernel/%.c,$(B)/%.o,$(wildcard kernel/*.c))
 
-.PHONY: all run test clean newdisk samples usb
+.PHONY: all run test clean newdisk samples usb iso
 
 all: $(IMG)
 
@@ -83,6 +83,15 @@ run: $(IMG)
 usb: kalashos-usb.img
 kalashos-usb.img: $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $(B)/data.pak tools/mkusb.sh tools/addfiles.sh $(wildcard disk/* disk/*/*)
 	sh tools/mkusb.sh $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $@
+
+# Instalacni CD; vyrobi ho i isogen.bat
+iso: kalashos.iso
+$(B)/cdboot.bin: boot/cdboot.asm | $(B)
+	nasm -f bin $< -o $@
+
+kalashos.iso: $(B)/cdboot.bin $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $(B)/data.pak tools/mkusb.sh tools/mkiso.py tools/addfiles.sh $(wildcard disk/* disk/*/*)
+	SECS=32768 sh tools/mkusb.sh $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $(B)/cd.raw
+	python3 tools/mkiso.py $(B)/cd.raw $(B)/cdboot.bin $@
 
 test: $(IMG)
 	python3 tools/test.py $(B)/boot.bin $(B)/kernel.bin

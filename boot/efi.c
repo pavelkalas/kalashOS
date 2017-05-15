@@ -93,11 +93,12 @@ static u32 place(Boot *bs, u8 *map, u64 max, u64 bytes)
     return a ? a : room(bs, map, max, bytes, 0x04000000, 0x10000000);
 }
 
-static int load(Block *b, u64 lba, u32 secs, u32 to)
+static int load(Block *b, u64 lba, u32 secs, u32 to)          /* po 512 bajtech; CD ma sektory 2048, lba na ne vzdy vyjde */
 {
+    u32 k = b->m->bsize / 512;
     for (u32 i = 0; i < secs; i += 2048) {
-        u32 n = secs - i < 2048 ? secs - i : 2048;
-        if (b->read(b, b->m->id, lba + i, (u64)n * 512, (void *)(u64)(to + i * 512))) return 0;
+        u32 n = secs - i < 2048 ? (secs - i + k - 1) / k * k : 2048;
+        if (b->read(b, b->m->id, (lba + i) / k, (u64)n * 512, (void *)(u64)(to + i * 512))) return 0;
     }
     return 1;
 }
@@ -138,14 +139,17 @@ API u64 efi_main(void *image, System *st)
     memset(&f, 0, sizeof f);
     f.magic = 0x4946454B;
     bs->watchdog(0, 0, 0, NULL);
-    if (bs->alloc_pool(2, 4096, (void **)&vbr) || bs->alloc_pool(2, max, (void **)&map)) return stop(st, u"došla paměť");
-    if (bs->handle_protocol(image, &g_loaded, (void **)&me) || bs->handle_protocol(me->dev, &g_block, (void **)&blk) || blk->m->bsize != 512)
+    if (bs->alloc_pool(2, 8192, (void **)&vbr) || bs->alloc_pool(2, max, (void **)&map)) return stop(st, u"došla paměť");
+    if (bs->handle_protocol(image, &g_loaded, (void **)&me) || bs->handle_protocol(me->dev, &g_block, (void **)&blk) || blk->m->bsize < 512 || blk->m->bsize > 4096)
         return stop(st, u"disk nejde číst");
-    if (blk->read(blk, blk->m->id, 0, 512, vbr) || rd16(vbr + 510) != 0xAA55) return stop(st, u"chybí bootsektor svazku");
+    vbr = (u8 *)(((u64)vbr + 4095) & ~4095ull);     /* radice chteji zarovnanou pamet */
+    if (blk->read(blk, blk->m->id, 0, blk->m->bsize, vbr) || rd16(vbr + 510) != 0xAA55) return stop(st, u"chybí bootsektor svazku");
     if (bs->locate(&g_gop, NULL, (void **)&gop)) return stop(st, u"grafika nenalezena");
 
     u32 krel = rd32(vbr + 494), ksecs = rd16(vbr + 498), total = krel + 896 + 1024, kernel;
     if (rd32(vbr + 32) > total) total = rd32(vbr + 32);
+    if (rd16(vbr + 19) > total) total = rd16(vbr + 19);
+    total = (total + 7) & ~7u;
     if (!ksecs || ksecs > 896) return stop(st, u"poškozený bootsektor");
     if (vbr[500]) {
         st->out->print(st->out, u"KalashOS...");

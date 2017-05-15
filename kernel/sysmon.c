@@ -45,7 +45,7 @@ static void refresh(void)
     v_text(2, GH + 2, b, load < 80 ? 0x1F : 0x4F, load < 80 ? BL_NONE : BL_SWAP);
 
     u32 up = ticks / 100;
-    row(2, "Verze", OS_VER " Enterprise");
+    row(2, "Verze", OS_VER);
     row(3, "Uživatel", auth_user);
     snprintf(b, sizeof b, "%ud %02u:%02u:%02u", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60);
     row(4, "Běží", b);
@@ -102,8 +102,8 @@ void sysmon_run(void)
 void about_run(void)
 {
     static const char *const text[] = {
-        OS_NAME, OS_EDITION " " OS_VER, "", "operační systém ve stylu MS-DOS", "", "",
-        "\x04  JÁDRO  \x04", "", "32bitový chráněný režim x86", "vlastní zavaděč z BIOSu", "ovladače VGA, PS/2, ATA a RTC", "", "",
+        OS_NAME, "verze " OS_VER, "", "operační systém ve stylu MS-DOS", "", "",
+        "\x04  JÁDRO  \x04", "", "32bitový chráněný režim x86", "vlastní zavaděč z BIOSu i UEFI", "disky IDE, SATA, NVMe, VirtIO a SCSI", "", "",
         "\x04  SÍŤ  \x04", "", "vlastní TCP/IP, DHCP a DNS", "HTTP a HTTPS (TLS 1.2)", "HTTP server: SERVE", "šifrování: knihovna BearSSL", "", "",
         "\x04  DATA  \x04", "", "souborový systém FAT16", "čitelný ve Windows i Linuxu", "bezpečné pořadí zápisu na disk", "", "",
         "\x04  SPRÁVA  \x04", "", "monitor systému: SYSMON", "protokol událostí: LOG", "uživatelské účty: USER", "zámek stanice: LOCK", "", "",

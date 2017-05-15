@@ -305,6 +305,59 @@ const char *auth_passwd(const char *name)
     return NULL;
 }
 
+/* ---- ucet spravce pri instalaci: jmeno je dane, clovek zada jen heslo ---- */
+static User admin;
+bool auth_admin_ask(void)                           /* false = Esc */
+{
+    char pw[2][33] = { "", "" }, b[60];
+    LineEd l[2];
+    int f = 0, k, x = (SCR_W - 60) / 2, y = (SCR_H - 13) / 2;
+    ui_push();
+    ui_window(x, y, 60, 13, 0x70, "Účet správce", false);
+    v_text(x + 3, y + 2, "Tímto účtem se budete do nového systému přihlašovat.", 0x70, BL_NONE);
+    v_text(x + 3, y + 4, "Uživatel", 0x70, BL_NONE);
+    v_text(x + 3, y + 6, "Heslo", 0x70, BL_NONE);
+    v_text(x + 3, y + 8, "Heslo znovu", 0x70, BL_NONE);
+    v_fill(x + 17, y + 4, 40, 1, ' ', 0x78);
+    v_text(x + 17, y + 4, "admin", 0x78, BL_NONE);
+    v_text(x + 3, y + 11, "Enter = potvrdit   Tab = další pole   Esc = zrušit", 0x78, BL_NONE);
+    for (int i = 0; i < 2; i++) { le_init(&l[i], pw[i], sizeof pw[i]); l[i].mask = true; }
+    for (;;) {
+        le_draw(&l[!f], x + 17, y + 6 + !f * 2, 40, 0x07);
+        le_draw(&l[f], x + 17, y + 6 + f * 2, 40, 0x1F);
+        v_cursor_show(true);
+        k = getkey();
+        if (k == KEY_ESC) break;
+        if (k == KEY_TAB || k == KEY_UP || k == KEY_DOWN) { f = !f; continue; }
+        if (k != KEY_ENTER) { le_key(&l[f], k); continue; }
+        b[0] = 0;
+        if ((int)strlen(pw[0]) < cfg.min_pass) { snprintf(b, sizeof b, "Heslo musí mít aspoň %d znaků.", cfg.min_pass); f = 0; }
+        else if (!f) f = 1;
+        else if (strcmp(pw[0], pw[1])) { strlcpy(b, "Hesla se neshodují.", sizeof b); pw[1][0] = 0; le_init(&l[1], pw[1], sizeof pw[1]); l[1].mask = true; }
+        else break;
+        v_fill(x + 2, y + 9, 56, 1, ' ', 0x70);
+        v_text(x + 3, y + 9, b, 0x74, BL_NONE);
+    }
+    ui_pop();
+    if (k == KEY_ENTER) {
+        strlcpy(admin.name, "ADMIN", sizeof admin.name);
+        snprintf(admin.salt, sizeof admin.salt, "%08x%08x", rand32(), rand32());
+        hash_password(admin.salt, pw[0], admin.hash);
+    }
+    memset(pw, 0, sizeof pw);
+    return k == KEY_ENTER;
+}
+
+int auth_admin_store(void)                          /* zapise ho na C:, ostatni ucty necha */
+{
+    users_load();
+    User *u = user_find(admin.name);
+    if (!u) u = &users[nusers < MAXU ? nusers++ : MAXU - 1];
+    *u = admin;
+    fs_delete(LOCK_PATH);
+    return users_save();
+}
+
 /* prihlasovaci obrazovka; bez uctu hned skonci */
 void auth_login(bool lock)
 {
@@ -325,7 +378,7 @@ void auth_login(bool lock)
     v_fill(0, 1, SCR_W, SCR_H - 2, ' ', 0x07);
     ui_title(lock ? "Stanice je uzamčena" : "Přihlášení", lock ? " ZAMČENO " : NULL);
     ui_footer("Enter Přihlásit|Tab Další pole|F9 Restart|F10 Vypnout|F12 CZ/US", lock ? "ZAMČENO" : "PŘIHLÁŠENÍ", lock ? 0x4F : 0x2F);
-    ui_window(x, y, 48, 13, 0x1F, OS_NAME " " OS_EDITION, false);
+    ui_window(x, y, 48, 13, 0x1F, OS_NAME, false);
     v_text(x + 4, y + 2, lock ? "Odemkněte stanici svým účtem." : "Přihlaste se ke svému účtu.", 0x1B, BL_NONE);
     v_text(x + 4, y + 5, "Uživatel", 0x1F, BL_NONE);
     v_text(x + 4, y + 7, "Heslo", 0x1F, BL_NONE);
