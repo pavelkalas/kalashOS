@@ -201,6 +201,7 @@ void kmain(void)
     klog("rtc: %02d.%02d.%d %02d:%02d:%02d", t.day, t.mon, t.year, t.hour, t.min, t.sec);
 
     pci_init();
+    acpi_init();
     if (efi.magic) xhci_init();
     disk_init();
     if (!sys_disk) klog("disk: disk se systémem se nepodařilo najít");
@@ -222,7 +223,7 @@ void kmain(void)
     if (!efi.magic) klog("kbd: řadič i8042, klávesnice PS/2");
     unit(!r, r ? "Souborový systém nelze připojit, soubory nebudou dostupné" : "Připojen svazek C:");
     bool nic = net_init();
-    if (nic) klog("e1000: %02X:%02X:%02X:%02X:%02X:%02X, linka %s", net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5],
+    if (nic) klog("net: karta %s, %02X:%02X:%02X:%02X:%02X:%02X, linka %s", net_card(), net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5],
                   net_link() ? "aktivní" : "bez signálu");
     net_quick = true;
     bool up = nic && !net_up(false);

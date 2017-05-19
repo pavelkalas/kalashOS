@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "4.2"
+#define OS_VER  "4.3"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -67,6 +67,9 @@ extern int host_port, host_guest_port;
 extern u32 host_guest_ip;
 void host_init(void);
 void host_relaunch(void);
+void power_poll(void);                   /* tlacitko na pocitaci */
+void power_check(void);                  /* bylo stisknuto: ulozit a vypnout */
+void acpi_init(void);
 void reboot(void) __attribute__((noreturn));
 void poweroff(void) __attribute__((noreturn));
 
@@ -403,6 +406,7 @@ typedef struct { u8 mac[6]; u32 ip, mask, gw, dns, expires, rx, tx; } NetInfo;
 extern NetInfo net;
 extern char net_error[160];
 extern int  net_irq_line;
+const char *net_card(void);              /* nazev karty */
 bool net_init(void);
 bool net_present(void);
 bool net_link(void);
@@ -416,6 +420,20 @@ int  tcp_connect(u32 ip, u16 port);
 int  tcp_send(const void *data, int len);
 int  tcp_recv(void *buf, int max);
 void tcp_close(void);
+
+/* ---- nic.c a virtio.c: ovladace sitovych karet ---- */
+typedef struct {
+    const char *name;
+    u8 *(*buf)(void);                    /* misto pro ramec, NULL = karta nestiha */
+    void (*send)(u32 len);
+    int  (*recv)(u8 **f);                /* delka bez CRC, 0 = nic, -1 = vadny; pak vzdy done() */
+    void (*done)(void);
+    bool (*link)(void);
+    bool (*irq)(void);
+    void (*irq_on)(void);
+} Nic;
+bool nic_find(Nic *n);
+bool virtio_net(const PciDev *p, Nic *n);
 
 /* ---- http.c ---- */
 typedef struct HttpReq {

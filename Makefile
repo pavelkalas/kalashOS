@@ -5,7 +5,7 @@ B        := build
 CFLAGS   := -m32 -march=i486 -std=gnu11 -Os -ffreestanding -funsigned-char \
             -finput-charset=UTF-8 -fexec-charset=CP852 -fno-pic -fno-stack-protector \
             -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
-            -fcf-protection=none -fno-strict-aliasing -Wall -Wextra -Wno-format-security
+            -fcf-protection=none -fno-strict-aliasing -mpreferred-stack-boundary=2 -Wall -Wextra -Wno-format-security
 # BearSSL: bez instrukci SSE/AES-NI (kernel je nezapina) a bez sluzeb OS
 SSLDIR   := third_party/bearssl
 SSLFLAGS := -Ithird_party/shim -I$(SSLDIR)/inc -I$(SSLDIR)/src -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 \

@@ -587,7 +587,7 @@ static void c_net(Args *a)
     char b[16], n[16];
     if (!net_present()) { net_up(false); net_fail(); return; }
     int r = net_up(sw(a, 'R'));
-    kprintf(" Karta:    Intel e1000, %02X:%02X:%02X:%02X:%02X:%02X\n Kabel:    %s\n", net.mac[0], net.mac[1], net.mac[2],
+    kprintf(" Karta:    %s, %02X:%02X:%02X:%02X:%02X:%02X\n Kabel:    %s\n", net_card(), net.mac[0], net.mac[1], net.mac[2],
             net.mac[3], net.mac[4], net.mac[5], net_link() ? "připojen" : "odpojen");
     if (r) { net_fail(); return; }
     kprintf(" Adresa:   %s\n", net_ipstr(net.ip, b));

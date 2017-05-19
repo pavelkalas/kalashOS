@@ -89,7 +89,8 @@ static void timer_tick(void)
 {
     static u32 busy;
     if (!idling) busy++;
-    if (++ticks % 100) return;
+    if (!(++ticks % 10)) power_poll();
+    if (ticks % 100) return;
     load_pos = (load_pos + 1) % 120;
     load_hist[load_pos] = busy;
     busy = 0;
@@ -234,7 +235,11 @@ void reboot(void)
     for (;;) __asm__ volatile("hlt");
 }
 
-/* Vypnuti pres ACPI: v tabulce FADT jsou porty, v DSDT objekt _S5_ s hodnotou pro vypnuto */
+/* ACPI: v tabulce FADT jsou porty, v DSDT objekt _S5_ s hodnotou pro vypnuto.
+ * Tlacitko na pocitaci (a Shutdown v Proxmoxu) ohlasi bit 8 stavoveho portu. */
+static u16 pm_cnt[2], pm_evt[2], pm_en;
+static u8 pm_off[2];
+static u32 off_at;
 static const u8 *acpi_find(const u8 *from, u32 len)
 {
     for (const u8 *p = from; p < from + len; p += 16) {
@@ -246,7 +251,7 @@ static const u8 *acpi_find(const u8 *from, u32 len)
     return NULL;
 }
 
-static void acpi_off(void)
+void acpi_init(void)
 {
 #define U32(p) (*(const u32 *)(p))
     const u8 *ebda = (const u8 *)0x40E, *f = NULL, *r = NULL;
@@ -268,18 +273,41 @@ static void acpi_off(void)
     for (u32 i = 36; i + 20 < len && !s; i++) if (!memcmp(d + i, "_S5_", 4) && d[i + 4] == 0x12) s = d + i + 5;
     if (!s) return;
     s += (*s >> 6) + 2;                             /* delka a pocet prvku */
-    int v[2];
-    for (int i = 0; i < 2; i++) { if (*s == 0x0A) s++; v[i] = *s++; }
-    u16 a = U32(f + 64), b = U32(f + 68), smi = U32(f + 48);
-    if (!a) return;
-    if (!(inw(a) & 1) && smi && f[52]) {            /* prepnout pocitac do rezimu ACPI */
+    for (int i = 0; i < 2; i++) { if (*s == 0x0A) s++; pm_off[i] = *s++; }
+    u16 smi = U32(f + 48);
+    pm_cnt[0] = U32(f + 64); pm_cnt[1] = U32(f + 68);
+    if (!pm_cnt[0]) return;
+    if (!(inw(pm_cnt[0]) & 1) && smi && f[52]) {    /* prepnout pocitac do rezimu ACPI */
         outb(smi, f[52]);
-        for (int i = 0; i < 300 && !(inw(a) & 1); i++) cpu_sleep(1);
+        for (int i = 0; i < 300 && !(inw(pm_cnt[0]) & 1); i++) cpu_sleep(1);
     }
-    outw(a, (inw(a) & 0x203) | v[0] << 10 | 1 << 13);
-    if (b) outw(b, (inw(b) & 0x203) | v[1] << 10 | 1 << 13);
-    cpu_sleep(50);
+    if (f[112] & 0x10 || f[88] < 4) return;         /* tlacitko neni na pevnem portu */
+    pm_evt[0] = U32(f + 56); pm_evt[1] = U32(f + 60);
+    pm_en = f[88] / 2;
+    for (int i = 0; i < 2; i++) if (pm_evt[i]) { outw(pm_evt[i], 0xFFFF); outw(pm_evt[i] + pm_en, 0x100); }
+    klog("acpi: vypínací tlačítko je připravené");
 #undef U32
+}
+
+static void acpi_off(void)
+{
+    if (!pm_cnt[0]) return;
+    for (int i = 0; i < 2; i++) if (pm_cnt[i]) outw(pm_cnt[i], (inw(pm_cnt[i]) & 0x203) | pm_off[i] << 10 | 1 << 13);
+    cpu_sleep(50);
+}
+
+/* vola se z casovace; vypne se az v getkey(), ne uprostred zapisu na disk */
+void power_poll(void)
+{
+    for (int i = 0; i < 2; i++) if (pm_evt[i] && inw(pm_evt[i]) & 0x100) { outw(pm_evt[i], 0x100); if (!off_at) off_at = ticks; }
+    if (off_at && ticks - off_at > 200) kbd_break = true;     /* na klavesu nikdo neceka: prerusit, co bezi */
+}
+
+void power_check(void)
+{
+    if (!off_at) return;
+    log_event("INFO", "vypnutí tlačítkem");
+    poweroff();
 }
 
 void poweroff(void)

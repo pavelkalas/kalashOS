@@ -209,6 +209,7 @@ int getkey(void)
             idle = ticks;
             continue;
         }
+        power_check();
         if (want_reboot) reboot();                  /* az tady, ne uprostred zapisu na disk */
         ui_idle();
         session_idle(idle);

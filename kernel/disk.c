@@ -8,7 +8,7 @@ Disk *sys_disk;                                     /* z ceho system bezi; NULL 
 u32  sys_base, sys_kernel, disk_rd, disk_wr;
 bool sys_media;
 static u8 dma[65536] __attribute__((aligned(4096)));
-static u8 pool[1536 * 1024] __attribute__((aligned(4096)));
+static u8 pool[2048 * 1024] __attribute__((aligned(4096)));
 static u32 used;
 
 static u32 rd32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }

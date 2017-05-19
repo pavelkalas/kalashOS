@@ -1,4 +1,4 @@
-/* Sit: ovladac Intel e1000 a zasobnik ARP / IPv4 / ICMP / UDP / DHCP / DNS / TCP.
+/* Sit: zasobnik ARP / IPv4 / ICMP / UDP / DHCP / DNS / TCP.
  * Adresy jsou uvnitr jako u32 v poradi hostitele. Prijem obstara net_poll(), kterou
  * vola ui_idle() i cekaci smycky; preruseni karty slouzi jen k probuzeni z hlt. */
 #include "kernel.h"
@@ -6,6 +6,9 @@
 char net_error[160];
 NetInfo net;
 static bool present;
+static Nic nic;
+static u8 *frame;                                   /* ramec, ktery se prave sklada */
+int net_irq_line = -1;
 
 static int fail(int e, const char *fmt, ...)
 {
@@ -36,88 +39,27 @@ static bool idle(void)
     return true;
 }
 
-/* ---- karta e1000 ---- */
-#define NRX 64
-#define NTX 16
-#define BUFSZ 2048
-typedef struct { u32 addr, hi; u16 len, csum; u8 status, err; u16 special; } __attribute__((packed)) RxD;
-typedef struct { u32 addr, hi; u16 len; u8 cso, cmd, status, css; u16 special; } __attribute__((packed)) TxD;
-static volatile RxD rxd[NRX] __attribute__((aligned(16)));
-static volatile TxD txd[NTX] __attribute__((aligned(16)));
-static u8 rxb[NRX][BUFSZ] __attribute__((aligned(16))), txb[NTX][BUFSZ] __attribute__((aligned(16)));
-static volatile u32 *regs;
-static int rxi, txi;
-int net_irq_line = -1;
-enum { R_CTRL = 0, R_STATUS = 8, R_ICR = 0xC0, R_IMS = 0xD0, R_IMC = 0xD8, R_RCTL = 0x100, R_TCTL = 0x400, R_TIPG = 0x410,
-       R_RDBAL = 0x2800, R_RDBAH = 0x2804, R_RDLEN = 0x2808, R_RDH = 0x2810, R_RDT = 0x2818,
-       R_TDBAL = 0x3800, R_TDBAH = 0x3804, R_TDLEN = 0x3808, R_TDH = 0x3810, R_TDT = 0x3818,
-       R_MTA = 0x5200, R_RAL = 0x5400, R_RAH = 0x5404 };
-#define REG(r) regs[(r) / 4]
-
-bool net_irq(void) { return REG(R_ICR) != 0; }      /* precteni potvrdi preruseni; false = nebylo nase */
-
-bool net_init(void)
-{
-    static const u16 ids[] = { 0x100E, 0x100F, 0x1004, 0x1008, 0x100C, 0x1015, 0x1017 };
-    u32 a = 0, bar = 0;
-    for (int k = 0; k < npci && !bar; k++)
-        for (unsigned i = 0; i < sizeof ids / 2; i++) if (pci[k].ven == 0x8086 && pci[k].dev == ids[i]) { a = pci[k].a; bar = pci_bar(&pci[k], 0); }
-    if (!bar) return false;
-    pci_write(a + 4, (pci_read(a + 4) & 0xFFFF) | 6);       /* pamet + bus master */
-    regs = (u32 *)bar;
-
-    REG(R_IMC) = 0xFFFFFFFF;
-    REG(R_CTRL) |= 1u << 26;                        /* reset */
-    u32 t = ticks;
-    while (ticks - t < 3) cpu_idle();
-    REG(R_IMC) = 0xFFFFFFFF;
-    (void)REG(R_ICR);
-    REG(R_CTRL) = (REG(R_CTRL) | 0x60) & ~(1u << 3 | 1u << 31 | 1u << 7);   /* linka nahoru */
-    u32 lo = REG(R_RAL), hi = REG(R_RAH);
-    for (int i = 0; i < 6; i++) net.mac[i] = i < 4 ? lo >> i * 8 : hi >> (i - 4) * 8;
-    if (!(lo | (hi & 0xFFFF))) return false;
-    REG(R_RAH) = hi | 1u << 31;
-    for (int i = 0; i < 128; i++) REG(R_MTA + i * 4) = 0;
-
-    for (int i = 0; i < NRX; i++) { rxd[i].addr = (u32)rxb[i]; rxd[i].hi = 0; rxd[i].status = 0; }
-    REG(R_RDBAL) = (u32)rxd; REG(R_RDBAH) = 0; REG(R_RDLEN) = sizeof rxd;
-    REG(R_RDH) = 0; REG(R_RDT) = NRX - 1;
-    REG(R_RCTL) = 1u << 1 | 1u << 15 | 1u << 26;    /* prijem, broadcast, bez CRC */
-    for (int i = 0; i < NTX; i++) { txd[i].addr = (u32)txb[i]; txd[i].hi = 0; txd[i].status = 1; }
-    REG(R_TDBAL) = (u32)txd; REG(R_TDBAH) = 0; REG(R_TDLEN) = sizeof txd;
-    REG(R_TDH) = 0; REG(R_TDT) = 0;
-    REG(R_TIPG) = 0x0060200A;
-    REG(R_TCTL) = 1u << 1 | 1u << 3 | 0x0F << 4 | 0x40 << 12;
-
-    int line = pci_read(a + 0x3C) & 0xFF;
-    if (line > 2 && line < 16 && line != 14 && line != 15) { net_irq_line = line; irq_enable(line); REG(R_IMS) = 0xD4; }
-    return present = true;
-}
-
+/* ---- karta ---- */
+bool net_init(void) { return present = nic_find(&nic); }
 bool net_present(void) { return present; }
-bool net_link(void) { return present && (REG(R_STATUS) & 2); }
+bool net_link(void) { return present && nic.link(); }
+bool net_irq(void) { return nic.irq && nic.irq(); }     /* potvrdi preruseni; false = nebylo nase */
+const char *net_card(void) { return present ? nic.name : "není"; }
 
 static u8 *tx_buf(void)                             /* misto pro ramec (za hlavickou Ethernet) */
 {
-    u32 t = ticks;
-    while (!(txd[txi].status & 1)) if (ticks - t > 20) return NULL;
-    return txb[txi] + 14;
+    frame = nic.buf();
+    return frame ? frame + 14 : NULL;
 }
 
 static void tx_send(const u8 *dst, u16 type, u32 len)
 {
-    u8 *f = txb[txi];
-    memcpy(f, dst, 6);
-    memcpy(f + 6, net.mac, 6);
-    p16(f + 12, type);
+    memcpy(frame, dst, 6);
+    memcpy(frame + 6, net.mac, 6);
+    p16(frame + 12, type);
     len += 14;
-    if (len < 60) { memset(f + len, 0, 60 - len); len = 60; }
-    txd[txi].len = len;
-    txd[txi].status = 0;
-    txd[txi].cmd = 0x0B;                            /* EOP | IFCS | RS */
-    txi = (txi + 1) % NTX;
-    __asm__ volatile("" ::: "memory");
-    REG(R_TDT) = txi;
+    if (len < 60) { memset(frame + len, 0, 60 - len); len = 60; }
+    nic.send(len);
     net.tx += len;
 }
 
@@ -555,17 +497,14 @@ void net_poll(void)
     static bool busy;
     if (!present || busy) return;
     busy = true;
-    for (int i = 0; i < NRX && (rxd[rxi].status & 1); i++) {
-        u32 len = rxd[rxi].len;
-        const u8 *f = rxb[rxi];
-        if ((rxd[rxi].status & 2) && !rxd[rxi].err && len >= 14 && len <= BUFSZ) {
+    u8 *f;
+    for (int i = 0, len; i < 64 && (len = nic.recv(&f)); i++) {
+        if (len >= 14 && len <= 1522) {
             net.rx += len;
             if (g16(f + 12) == 0x0806) arp_input(f + 14, len - 14);
             else if (g16(f + 12) == 0x0800) ip_input(f, f + 14, len - 14);
         }
-        rxd[rxi].status = 0;
-        REG(R_RDT) = rxi;
-        rxi = (rxi + 1) % NRX;
+        nic.done();
     }
     tcp_timer(&cl);
     for (int i = 0; i < NSRV; i++) tcp_timer(&sv[i]);
@@ -650,7 +589,10 @@ static int dhcp(void)
 
 int net_up(bool renew)
 {
-    if (!present) return fail(E_NET, "Síťová karta nenalezena (podporována je Intel e1000)");
+    if (!present) return fail(E_NET, "Síťová karta nenalezena (podporovány jsou Intel e1000, VirtIO a Realtek 8139/8168)");
+    static bool waited;                             /* po startu karta chvili vyjednava rychlost */
+    for (u32 t = ticks; !waited && !net_link() && ticks - t < 400; ) if (!idle()) return E_NET;
+    waited = true;
     if (!net_link()) return fail(E_NET, "Síťový kabel není připojen");
     if (cfg.net_static) {
         bool first = !net.ip;

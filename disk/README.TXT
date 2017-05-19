@@ -1,4 +1,4 @@
-KalashOS 4.2
+KalashOS 4.3
 ===============================
 
 Rychlý start:

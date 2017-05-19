@@ -14,7 +14,7 @@ NAMES = {' ': 'spc', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'brac
 
 
 class VM:
-    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None, uefi=False):
+    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None, uefi=False, card='e1000'):
         self.tmp = tmp
         self.gap = .012 if uefi else .004               # klavesnice USB hlasi stav nejvys jednou za 8 ms
         self.w, self.h = size if vga == 'std' else (80, 25)
@@ -28,7 +28,7 @@ class VM:
             extra = ('-machine', 'q35', '-m', '256', '-drive', f'if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd',
                      '-drive', f'if=pflash,format=raw,file={v}', *extra)
         self.p = subprocess.Popen(['qemu-system-x86_64' if uefi else 'qemu-system-i386', '-m', '64', *(disk or ('-drive', f'file={img},format=raw,if=ide')),
-                                   '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', 'e1000,netdev=n0', '-display', 'none',
+                                   '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', card + ',netdev=n0', '-display', 'none',
                                    '-vga', vga, '-no-reboot', *extra,
                                    '-qmp', f'unix:{sock},server,nowait'])
         for _ in range(100):
@@ -926,6 +926,55 @@ print("F", download(u + "/kusy", "k2.txt"), ping("10.0.2.2") >= 0, ip(), resolve
     for line in ('A [Žofie, Jan] -5 null 1', 'B 1 application/json', 'C a=1 Žluťoučký kůň - "ahoj"',
                  'D Server vrátil chybu 404', 'E Zabezpečení: certifikát nevydala', 'F 6011 1 10.0.2.15 10.0.2.2'):
         check('\n' + line in s, 'skript: ' + line[:30], s)
+
+
+def zkus_kartu(karta, jmeno, vypinac=False, **kw):
+    """Start s jinou sitovou kartou: adresa, ping, stazeni 3,2 MB; pak pripadne vypnuti tlacitkem."""
+    with tempfile.TemporaryDirectory() as tmp:
+        img = os.path.join(tmp, 'disk.img')
+        subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, KERNEL, img], check=True, stdout=subprocess.DEVNULL)
+        h, _, velky = web(tmp)
+        vm = boot(img, tmp, card=karta, **kw)
+        try:
+            vm.key('f12')
+            s = vm.cmd('net')
+            check(jmeno in s and '10.0.2.15' in s and '52:54:00:12:34:56' in s and 'připojen' in s, f'{karta}: adresa z DHCP', s)
+            check(vm.cmd('ping 10.0.2.2 2').count('ms') >= 2, f'{karta}: ping')
+            t = time.time()
+            vm.cmd(f'get {h}/velky.bin v.bin', 'velky.bin')
+            vm.wait('Uloženo do', 60)
+            s = vm.wait('PŘIPRAVEN')
+            check('3 200 000' in s, f'{karta}: stazeni 3,2 MB ({time.time() - t:.1f} s)', s)
+            if vypinac:
+                vm.type('edit prace.txt\n')
+                vm.wait('VKLÁDÁNÍ')
+                vm.type('rozepsana prace')
+                vm.qmp('system_powerdown')
+                check(vm.p.wait(timeout=15) == 0, 'vypinaci tlacitko vypne pocitac')
+                vm = boot(img, tmp, card=karta, **kw)
+                vm.wait('F6 obnoví relaci')
+                vm.key('f6')
+                vm.wait('rozepsana prace')
+                check(True, '... a rozepsana prace zustala v relaci')
+                vm.keys('esc')
+                vm.wait('Neuložené')
+                vm.type('n')
+                s = vm.cmd('log', 'vypnutí tlačítkem')
+                check('Neznámý' not in s, '... v protokolu je zaznam')
+        finally:
+            if vm.p.poll() is None:
+                vm.quit()
+        check(mt('mcopy', '-i', img, '::/V.BIN', '-') == velky, f'{karta}: obsah souboru sedi')
+
+
+def karty(vm):
+    zkus_kartu('virtio-net-pci', 'VirtIO', True)
+    zkus_kartu('rtl8139', 'RTL8139')
+
+
+def karty2(vm):
+    zkus_kartu('virtio-net-pci,disable-legacy=on', 'VirtIO')
+    zkus_kartu('e1000e', '82574L', extra=('-machine', 'q35'))
 
 
 def stazene(img, tmp):
@@ -2400,7 +2449,7 @@ def instalace3(vm):
         zkus_instalaci(n)
 
 
-def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
+def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False, karta='e1000'):
     """Flashka pod UEFI, instalace na disk, start z nej, zmena rozliseni a tentyz disk v pocitaci s BIOSem."""
     def pripoj():
         if za_chodu:
@@ -2449,13 +2498,16 @@ def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False):
                 vm.shot(shot)
             vm.p.kill()
             vm.p.wait()
-            vm = VM(t, tmp, disk=disk, uefi=True, extra=klavesnice, size=(160, 50))
+            vm = VM(t, tmp, disk=disk, uefi=True, extra=klavesnice, size=(160, 50), card=karta)
             prihlas(vm)
             vm.wait('PŘIPRAVEN')
             pripoj()
             check('UEFI, 1280x800x32' in vm.cmd('dmesg', 'UEFI, 1280x800x32'), f'UEFI {cil}: rozliseni ze SETTINGS')
-            vm.type('exit\n')
-            check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: vypnuti')
+            vm.key('f12')
+            check('10.0.2.15' in vm.cmd('net', 'Odesláno'), f'UEFI {karta}: sit')
+            check(vm.cmd('ping 10.0.2.2 2', 'Odesláno').count('ms') >= 2, f'UEFI {karta}: ping')
+            vm.qmp('system_powerdown')
+            check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: vypnuti tlacitkem')
             vm = VM(t, tmp, disk=disk, size=(160, 50))
             prihlas(vm)
             vm.wait('PŘIPRAVEN')
@@ -2543,15 +2595,15 @@ def uefi(vm):
 
 def uefi2(vm):                                          # klavesnice za dvema rozbocovaci
     zkus_uefi('ide-hd,bus=ide.1', ['-device', 'qemu-xhci,id=kx', '-device', 'usb-hub,bus=kx.0,port=1', '-device', 'usb-hub,bus=kx.0,port=1.2',
-                                   '-device', 'usb-kbd,bus=kx.0,port=1.2.3'])
+                                   '-device', 'usb-kbd,bus=kx.0,port=1.2.3'], karta='virtio-net-pci')
 
 
 def uefi3(vm):
-    zkus_uefi('virtio-blk-pci', ['-device', 'nec-usb-xhci,id=kx'], za_chodu=True)
+    zkus_uefi('virtio-blk-pci', ['-device', 'nec-usb-xhci,id=kx'], za_chodu=True, karta='rtl8139')
 
 
 PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
+         jazyk2, ukazky, sit, karty, karty2, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
          server, cd, cd2, uefi, uefi2, uefi3, cd_uefi, cd_uefi2]
 TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]

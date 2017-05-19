@@ -70,7 +70,12 @@ Pod UEFI služby BIOSu nejsou, takže:
   starší USB 2, spusťte v režimu BIOS/CSM,
 - na monitoru větším než 1920×1200 je obraz uprostřed.
 
-Nainstalovaný disk startuje z obojího. Síť funguje jen s kartami Intel řady e1000.
+Nainstalovaný disk startuje z obojího. Síťové karty jsou v části [Síť](#síť).
+
+## Vypínání
+
+`EXIT` nebo tlačítko na počítači; v Proxmoxu a jiných správcích virtuálních počítačů Shutdown.
+Rozepsaná práce se uloží do relace a po startu ji vrátí F6.
 
 ## Nastavení a start
 
@@ -180,8 +185,9 @@ Proměnná poprvé přiřazená ve funkci je místní, pokud stejnojmenná glob�
 
 ## Síť
 
-Podporovaná je karta Intel e1000, kterou `make run` nastaví v QEMU. Adresa se získá přes DHCP
-při prvním použití.
+Podporované karty: Intel e1000 a 82574L (e1000e), Realtek RTL8139 a RTL8168/8111/810xE a VirtIO.
+Realtek RTL8168 je napsaný podle dokumentace a na skutečné kartě zatím nevyzkoušený, QEMU ho neumí.
+Adresa se získá přes DHCP při prvním použití.
 
 | Příkaz | Co dělá |
 |---|---|
@@ -237,7 +243,8 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/disk.c      seznam disků; ovladače pci, ata, ahci, nvme, virtio, scsi (LSI, PVSCSI), bios
     kernel/install.c   INSTALL a DISKS
     kernel/fat.c       FAT16
-    kernel/net.c       karta e1000, ARP, IP, ICMP, UDP, DHCP, DNS, TCP
+    kernel/nic.c       síťové karty Intel a Realtek (VirtIO je ve virtio.c)
+    kernel/net.c       ARP, IP, ICMP, UDP, DHCP, DNS, TCP
     kernel/http.c      HTTP/1.1, HTTPS, stahování
     kernel/cacerts.inc kořenové certifikáty (vygenerováno nástrojem brssl)
     third_party/       knihovna BearSSL (licence MIT)
