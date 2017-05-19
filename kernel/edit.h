@@ -71,5 +71,6 @@ const char *panel_title(void);
 const char *panel_hint(void);
 void panel_draw(int x, int y, int w, int h, bool focus);
 int  panel_key(int k);                  /* co ma editor udelat */
+int  panel_mouse(int k, int r);         /* totez pro mys, r = radek v panelu */
 const char *panel_word(void);
 void panel_session(Ses *s);

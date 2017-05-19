@@ -1259,8 +1259,9 @@ int line_edit(Line *ln, int mode)
     v_cursor_show(true);
     while (ret < 0) {
         le_draw(l, term_left + ln->x, term_y, term_cols - ln->x, term_base);
-        int k = getkey();
-        if (k == KEY_PGUP) k = term_history();
+        int k = getkey_mouse();
+        if (k == KEY_PGUP || k == KEY_WHEELUP) k = term_history();
+        if (k >= KEY_CLICK && k <= KEY_WHEELDN && (mode != RL_PANE || k == KEY_WHEELDN)) continue;     /* v editoru patri oknum okolo */
         if (k == KEY_TAB && shell) { ln->tab = complete(l, !ln->tab); continue; }
         ln->tab = false;
         if (k == KEY_ENTER) ret = 1;

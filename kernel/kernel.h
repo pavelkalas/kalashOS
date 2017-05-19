@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "4.4"
+#define OS_VER  "4.5"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -55,6 +55,8 @@ u32  usec(void);                        /* mikrosekundy od startu (pretece po 71
 void irq_enable(int line);
 u32  pci_read(u32 addr);                /* sbernice << 16 | zarizeni << 11 | funkce << 8 | registr */
 void pci_write(u32 addr, u32 v);
+void sound(int hz, int len);            /* ton do fronty, len v setinach sekundy; 0, 0 = ticho */
+int  sound_left(void);
 void rtc_read(DateTime *t);
 void rtc_write(const DateTime *t);
 u32  mem_total_kb(void);
@@ -134,6 +136,7 @@ enum {
     KEY_INS, KEY_DEL,
     KEY_F1 = 0x120, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10,
     KEY_F11, KEY_F12,
+    KEY_CLICK = 0x160, KEY_DBLCLICK, KEY_DRAG, KEY_WHEELUP, KEY_WHEELDN,     /* jen z getkey_mouse() */
     KEY_NEXTWIN = 0x140, KEY_NEXTTAB, KEY_TAB1 = 0x150,     /* Alt+T nebo Ctrl+Tab, Ctrl+mezera, Ctrl+1.. */
     K_SHIFT = 0x1000, K_CTRL = 0x2000, K_ALT = 0x4000,  /* modifikatory u specialnich klaves */
     KEY_ESC = 27, KEY_ENTER = 13, KEY_TAB = 9, KEY_BS = 8
@@ -146,12 +149,25 @@ extern bool kbd_full;                   /* editor chce i Shift+Tab a Alt+sipky *
 void kbd_init(void);
 void kbd_irq(void);
 void kbd_scan(u8 sc);                   /* jeden bajt z klavesnice, sada 1 */
-int  getkey(void);
+int  getkey(void);                      /* kliknuti na klavesu v napovede dole plati jako jeji stisk */
+int  getkey_mouse(void);                /* i udalosti mysi, misto je v mouse_x a mouse_y */
 extern void (*key_wait_hook)(bool waiting);     /* program ceka na klavesnici */
 bool kbd_hit(void);
 bool kbd_down(int k);                    /* je klavesa prave ted drzena? KEY_*, znak, nebo K_SHIFT, K_CTRL, K_ALT */
 u8   kbd_other(u8 c);
 void kbd_flush(void);
+
+/* ---- mouse.c ---- */
+extern int mouse_x, mouse_y;
+extern volatile u32 mouse_seen;
+void mouse_init(void);
+void mouse_byte(u8 v);
+void mouse_move(int dx, int dy, u8 buttons, int wheel);
+int  mouse_get(void);
+void mouse_state(int *x, int *y, int *buttons);
+void mouse_hide(void);
+void mouse_draw(void);
+void v_mouse(int cell);                  /* video.c: kde je ukazatel, -1 = nikde */
 
 /* ---- pci.c ---- */
 #define MAXPCI 64
@@ -217,6 +233,7 @@ bool bios_shift(void);
 typedef struct { u32 magic, fb, fb_hi, w, h, stride, ram, ram_secs, rsdp, mem_kb, tsc_khz; } Efi;   /* plni boot/efi.c */
 extern Efi efi;                          /* magic 0 = startovalo se z BIOSu */
 void efi_init(void);
+extern bool efi_ps2;                     /* je tu radic klavesnice i8042 */
 void efi_tick(void);
 void efi_eoi(void);
 u32  efi_usec(void);
@@ -290,6 +307,7 @@ void ui_title(const char *title, const char *flag);   /* hlavicka; flag blika */
 extern int ui_bar;                                    /* radek s napovedou klaves, 0 = dole; editor ji ma nahore */
 void ui_footer(const char *keys, const char *status, u8 status_attr);  /* "F1 Pomoc|F2 ..." */
 void ui_status(const char *status, u8 attr);
+int  ui_footer_key(int x, int y);                     /* klavesa napsana v napovede na tomhle miste, 0 = zadna */
 void ui_idle(void);
 bool ui_sleep(u32 t);                                 /* true = preruseno klavesou */
 void ui_full(Screen *s);                              /* program pres celou obrazovku: ulozi obraz a okoli */
@@ -301,6 +319,7 @@ void ui_frame(int x, int y, int w, int h, u8 attr, const char *title, u8 title_a
 void ui_border(int x, int y, int w, int h, u8 attr, bool blink);
 /* zalozky "1 JMENO"; dlouhe jmeno roluje, slot = prvni z n slotu */
 void ui_tabs(int slot, int x, int y, int w, const char *const *names, int n, int cur, u8 attr, u8 on);
+int  ui_tab_at(int slot, int x, int y);              /* ktera zalozka je na tomhle miste, -1 = zadna */
 void ui_window(int x, int y, int w, int h, u8 attr, const char *title, bool warn);
 int  ui_ask(const char *title, const char *msg, const char *buttons, bool warn);  /* -1 = Esc */
 void ui_msg(const char *title, const char *msg, bool warn);
@@ -547,6 +566,7 @@ int  doc_book(void);
 const char *doc_title(void);
 void doc_draw(int x, int y, int w, int rows, bool focus);
 bool doc_key(int k);
+void doc_click(int r);                               /* kliknuti na radek seznamu */
 bool doc_find(const char *word, int len);            /* vybere heslo podle slova */
 const char *doc_example(bool script);
 int  doc_lang(void);

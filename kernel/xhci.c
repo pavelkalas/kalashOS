@@ -1,4 +1,4 @@
-/* USB klavesnice pres radic xHCI. Potrebuje je jen start z UEFI: pod BIOSem je za klavesnici PS/2 vydava
+/* USB klavesnice a mys pres radic xHCI. Potrebuje je jen start z UEFI: pod BIOSem je za klavesnici PS/2 vydava
  * sam BIOS a na radic se nesaha. Umi klavesnice primo v pocitaci i za rozbocovacem a pripojeni za chodu. */
 #include "kernel.h"
 
@@ -16,8 +16,8 @@ typedef struct {
     Ring ep0[64];
     volatile u32 *out[64];
 } Hc;
-typedef struct { Hc *h; int slot, dci; Ring r; u8 *buf; u8 old[8]; } Kb;
-typedef struct { Hc *h; int slot, port, speed, depth, tts, ttp; u32 route; } Dev;
+typedef struct { Hc *h; int slot, dci; bool mouse; Ring r; u8 *buf; u8 old[8]; } Kb;
+typedef struct { Hc *h; int slot, port, speed, depth, tts, ttp; u32 route; int last; } Dev;     /* last = nejvyssi pouzity kanal */
 
 static Hc *hc[MAXHC];
 static int nhc, nkb;
@@ -46,8 +46,9 @@ static void send(u8 code, bool down)
 
 static bool in(const u8 *r, u8 k) { for (int i = 2; i < 8; i++) if (r[i] == k) return true; return false; }
 
-static void report(Kb *k, const u8 *n)
+static void report(Kb *k, const u8 *n, int len)
 {
+    if (k->mouse) { mouse_move((signed char)n[1], (signed char)n[2], n[0] & 1, len > 3 ? -(signed char)n[3] : 0); return; }
     if (n[2] == 1) return;                          /* prilis mnoho klaves najednou */
     for (int i = 0; i < 8; i++) if ((n[0] ^ k->old[0]) >> i & 1) send(mods[i], n[0] >> i & 1);
     for (int i = 2; i < 8; i++) if (k->old[i] > 3 && k->old[i] < sizeof scan && !in(n, k->old[i])) {
@@ -106,10 +107,10 @@ static void events(Hc *h)                           /* zpracuje, co radic hlasi 
                 u32 p = k->r.t[at * 4];
                 u8 b[8];
                 memcpy(b, (const void *)p, 8);
-                report(k, b);
+                report(k, b, 8 - (int)(e[2] & 0xFFFFFF));
                 listen(k, p);
             }
-            else { static const u8 none[8]; report(k, none); }      /* odpojena */
+            else { static const u8 none[8]; report(k, none, 3); }   /* odpojena */
         } else if (type == 32 || type == 33) { memcpy(h->got, e, sizeof e); h->have = true; }
     }
     if (any) {
@@ -200,19 +201,22 @@ static void hub(Dev d)
     }
 }
 
-static void keyboard(Dev d, int iface, int ep, int size, int every)
+static void keyboard(Dev *dev, int iface, int ep, int size, int every, bool mouse)
 {
+    Dev d = *dev;
     Hc *h = d.h;
     if (nkb == MAXKB) return;
     Kb *k = &kb[nkb];
     memset(k, 0, sizeof *k);
     k->h = h;
     k->slot = d.slot;
+    k->mouse = mouse;
     k->dci = (ep & 15) * 2 + 1;
     if (!ring_new(&k->r) || !(k->buf = dma_alloc(32 * 8))) return;
     int iv = every ? every - 1 : 0;
     if (d.speed < 3) for (iv = 3; iv < 10 && 1 << (iv + 1) <= every * 8; iv++) { }
-    u32 *c = input(h, &d, k->dci, 1 | 1u << k->dci);
+    if (k->dci > dev->last) dev->last = k->dci;
+    u32 *c = input(h, &d, dev->last, 1 | 1u << k->dci);
     if (!c) return;
     u32 *e = c + h->ctx * (k->dci + 1);
     e[0] = (u32)iv << 16;
@@ -257,13 +261,18 @@ static void attach(Dev d)
     if (cls == 9) { hub(d); return; }
     static u8 desc[1024];
     memcpy(desc, b, len);
-    int iface = -1;
+    int iface = -1, had = 0;
+    bool mouse = false;
     for (int i = 0; i + 1 < len && desc[i] > 1; i += desc[i]) {
         const u8 *p = desc + i;
-        if (p[1] == 4) iface = p[5] == 3 && p[6] == 1 && p[7] == 1 ? p[2] : -1;
+        if (p[1] == 4) {                            /* prijimac bezdratove sady ma oboji, kazde ve svem rozhrani */
+            mouse = p[7] == 2;
+            iface = p[5] == 3 && p[6] == 1 && (p[7] == 1 || p[7] == 2) && !(had >> p[7] & 1) ? p[2] : -1;
+        }
         if (p[1] == 5 && iface >= 0 && p[2] & 0x80 && (p[3] & 3) == 3) {
-            keyboard(d, iface, p[2], (p[4] | p[5] << 8) & 0x7FF, p[6]);
-            return;                                 /* dalsi rozhrani uz jsou jen multimedialni klavesy */
+            keyboard(&d, iface, p[2], (p[4] | p[5] << 8) & 0x7FF, p[6], mouse);
+            had |= mouse ? 4 : 2;                   /* dalsi rozhrani uz jsou jen multimedialni klavesy */
+            iface = -1;
         }
     }
 }
@@ -280,7 +289,7 @@ static void port(Hc *h, int n)
     *p = (*p & 0x0E00C3E0) | 0xFE << 16;            /* potvrdit zmeny */
     cpu_sleep(2);
     if (!(*p & 2)) return;
-    Dev d = { h, 0, n, *p >> 10 & 15, 0, 0, 0, 0 };
+    Dev d = { h, 0, n, *p >> 10 & 15, 0, 0, 0, 0, 0 };
     if (d.speed) attach(d);
 }
 
@@ -336,7 +345,9 @@ void xhci_init(void)
     busy = true;
     for (int i = 0; i < npci; i++) if (pci[i].cls == 0x0C03 && pci[i].pi == 0x30) start(&pci[i]);
     busy = false;
-    klog("usb: řadičů xHCI %d, klávesnic %d", nhc, nkb);
+    int m = 0;
+    for (int i = 0; i < nkb; i++) m += kb[i].mouse;
+    klog("usb: řadičů xHCI %d, klávesnic %d, myší %d", nhc, nkb - m, m);
 }
 
 void xhci_tick(void)                                /* 100x za sekundu z preruseni */

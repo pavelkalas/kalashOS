@@ -218,6 +218,7 @@ void kmain(void)
     host_init();
 
     v_init(cfg.res_w, cfg.res_h);
+    mouse_init();
     if (v_pixels(&fw, &fh, &fs, &bg)) klog("video: %s, %dx%dx32, písmo 8x16, %dx%d znaků", v_kind, fw, fh, SCR_W, SCR_H);
     else klog("video: karta bez grafiky, textový režim %dx%d", SCR_W, SCR_H);
     if (cfg.boot_mode == 0) splash_begin();

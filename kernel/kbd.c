@@ -88,7 +88,12 @@ static void push_special(u16 k)
     push(k);
 }
 
-void kbd_irq(void) { kbd_scan(inb(0x60)); }
+void kbd_irq(void)                                  /* spolecne i pro mys, bajty rozlisi stav radice */
+{
+    bool aux = inb(0x64) & 0x20;
+    u8 b = inb(0x60);
+    if (aux) mouse_byte(b); else kbd_scan(b);
+}
 
 void kbd_scan(u8 sc)
 {
@@ -107,6 +112,7 @@ void kbd_scan(u8 sc)
     }
     if (!down) return;
     kbd_count++;
+    mouse_hide();
     if (sc == 0x3A) { kbd_caps = !kbd_caps; return; }
     if (sc == 0x45) { numlock = !numlock; return; }
 
@@ -194,14 +200,21 @@ void kbd_flush(void) { qtail = qhead; }
 void (*key_wait_hook)(bool waiting);
 bool kbd_full;
 
-int getkey(void)
+static int next_key(bool mouse)
 {
     bool hook = key_wait_hook && !kbd_hit();
     if (hook) key_wait_hook(true);
     u32 idle = ticks;
+    int k = 0;
     static bool locked;
     v_hold(false);                                  /* kdo ceka na klavesu, musi videt, co se nakreslilo */
     while (!kbd_hit()) {
+        if ((k = mouse_get())) {
+            int f = k == KEY_CLICK || k == KEY_DBLCLICK ? ui_footer_key(mouse_x, mouse_y) : 0;
+            if (f) k = f; else if (!mouse) continue;
+            break;
+        }
+        if ((int)(mouse_seen - idle) > 0) idle = mouse_seen;
         if (cfg.autolock && !locked && !ui_idle_hook && ticks - idle > (u32)cfg.autolock * 6000) {
             locked = true;                          /* necinnost: obrazovku po odemceni vrati auth_login() */
             if (auth_enabled()) { log_event("INFO", "stanice uzamčena po nečinnosti"); auth_login(true); }
@@ -216,11 +229,13 @@ int getkey(void)
         cpu_idle();
     }
     if (hook && key_wait_hook) key_wait_hook(false);
-    int k = queue[qtail];
-    qtail = (qtail + 1) % QSIZE;
+    if (!k) { k = queue[qtail]; qtail = (qtail + 1) % QSIZE; }
     if (!kbd_full) {                                /* mimo editor nemaji Shift+Tab a Alt+sipky zvlastni vyznam */
         if (k == (KEY_TAB | K_SHIFT)) k = KEY_TAB;
         k &= ~K_ALT;
     }
     return k;
 }
+
+int getkey(void) { return next_key(false); }
+int getkey_mouse(void) { return next_key(true); }

@@ -219,7 +219,23 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
         Panel *p = &pan[act];
         Ent none = { .name = ".." }, *e = p->n ? &p->f[p->sel] : &none;
         bool real = !is_dots(e), dir = e->attr & A_DIR;
-        int k = getkey();
+        int k = getkey_mouse();
+        if (k == KEY_CLICK || k == KEY_DBLCLICK) {
+            int i = mouse_x >= SCR_W / 2, r = mouse_y - 3;
+            if (i > 1 || mouse_y < 1 || r > LIST) continue;
+            act = i;
+            p = &pan[act];
+            if (r < 0 || r >= LIST || p->top + r >= p->n) continue;
+            bool same = p->sel == p->top + r;
+            p->sel = p->top + r;
+            if (k == KEY_CLICK || !same) continue;
+            e = &p->f[p->sel];                      /* dvojklik = Enter */
+            real = !is_dots(e);
+            dir = e->attr & A_DIR;
+            k = KEY_ENTER;
+        }
+        if (k == KEY_WHEELUP) { p->sel = p->sel > 3 ? p->sel - 3 : 0; continue; }
+        if (k == KEY_WHEELDN) { p->sel = p->sel + 3 < p->n ? p->sel + 3 : p->n ? p->n - 1 : 0; continue; }
         path_join(path, p->dir, real ? e->name : "");
         if (pick && (k == KEY_F4 || k == KEY_F3 || k == KEY_F9)) k = KEY_ENTER;
         if (pick && (k == KEY_F5 || k == KEY_F6 || k == KEY_F8 || k == KEY_DEL)) continue;
@@ -249,11 +265,13 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
                 "Enter         otevřít adresář, upravit soubor,\n"
                 "              spustit skript .KS nebo .BAT\n"
                 "písmeno       skok na název\n"
+                "myš           dvojklik otevře, kolečko posouvá\n"
                 "F3 F4         prohlížet / upravit soubor\n"
                 "F5 F6         kopírovat / přesunout, přejmenovat\n"
                 "F7 F9         nový adresář / nový soubor\n"
                 "F8, Del       smazat\n"
-                "F11           jiná jednotka (D:, E: ...)\n"                "F12           klávesnice CZ/US", false);
+                "F11           jiná jednotka (D:, E: ...)\n"
+                "F12           klávesnice CZ/US", false);
             break;
         case KEY_F3: case KEY_F4:
             if (!real || dir) break;

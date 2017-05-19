@@ -432,7 +432,20 @@ void settings_run(void)
     session_next();
     for (;;) {
         draw();
-        int k = getkey();
+        int k = getkey_mouse();
+        if (k == KEY_CLICK || k == KEY_DBLCLICK) {
+            int gap = nrows * 2 + 9 < SCR_H - 3 ? 2 : 1, i = (mouse_y - 3) / gap;
+            if (mouse_y < 3) continue;
+            if (mouse_x < LW) { if (!(mouse_y & 1) || (mouse_y - 3) / 2 >= NCAT) continue; cat = (mouse_y - 3) / 2; focus = sel = 0; build(); continue; }
+            if ((mouse_y - 3) % gap || i >= nrows) continue;
+            bool again = focus && sel == i;         /* prvni kliknuti vybere, druhe meni */
+            focus = 1;
+            sel = i;
+            if (!again) continue;
+            k = KEY_ENTER;
+        }
+        if (k == KEY_WHEELUP) k = KEY_UP;
+        if (k == KEY_WHEELDN) k = KEY_DOWN;
         if (k == KEY_F10 || (k == KEY_ESC && !focus)) {
             if (!dirty()) break;
             int r = ui_ask("Neuložené změny", "Uložit změny nastavení?", "Uložit|Zahodit|Zpět", true);

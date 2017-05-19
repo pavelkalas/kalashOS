@@ -999,6 +999,7 @@ static void help(void)
         "Ctrl+B zkontrolovat   Ctrl+P zformátovat   Ctrl+E rozbalit zkratku\n"
         "Inteligence: Tab doplní, Ctrl+\x18\x19 vybere, Esc skryje\n"
         "Autorun (F8): každé uložení soubor hned spustí\n"
+        "Myš: tažení označí text, dvojklik slovo, funguje i na záložky a menu\n"
         "F12 klávesnice CZ/US   F10 konec", false);
 }
 
@@ -1152,6 +1153,60 @@ static bool window_key(int k)
     return false;
 }
 
+static bool same_word(char a, char b) { return a != '\n' && b != '\n' && wordch(a) == wordch(b) && (a == ' ') == (b == ' '); }
+
+static bool mouse(int k)                            /* false = klavesa to neni */
+{
+    static bool grab;                               /* tahne se vyber v textu */
+    static int from;
+    int x = mouse_x, y = mouse_y, i;
+    if (k < KEY_CLICK || k > KEY_WHEELDN) return false;
+    bool wheel = k == KEY_WHEELUP || k == KEY_WHEELDN, up = k == KEY_WHEELUP;
+    if (k == KEY_DRAG && !grab) return true;
+    if (!wheel && k != KEY_DRAG) {
+        grab = false;
+        if ((i = ui_tab_at(SC_ETABS, x, y)) >= 0) { set_focus(F_EDIT); select_doc(i); return true; }
+        if (th && (i = ui_tab_at(SC_TTABS, x, y)) >= 0) { set_focus(F_TERM); terms_key(&ts, KEY_TAB1 + i); return true; }
+    }
+    if (th && y >= FOOT - th && k != KEY_DRAG) { if (!wheel && y < FOOT) set_focus(F_TERM); return true; }
+    if (x >= SCR_W - panel_w() && k != KEY_DRAG) {
+        if (!wheel && focus != F_PANEL) set_focus(F_PANEL);
+        action(panel_mouse(k, y - TOP - 1));
+        return true;
+    }
+    int ln = line_no(D->cur), last = line_no(D->len);
+    if (wheel) {                                    /* posune se text i kurzor, ten tak zustane videt */
+        int n = up ? (D->top < 3 ? D->top : 3) : (last - D->top < 3 ? last - D->top : 3), to = ln;
+        if (!n) return true;
+        D->top += up ? -n : n;
+        if (to < D->top) to = D->top;
+        if (to >= D->top + ROWS) to = D->top + ROWS - 1;
+        if (to != ln) { D->cur = at_col(line_pos(to + 1), D->want); D->anchor = -1; }
+        intel_hide();
+        return true;
+    }
+    if (k != KEY_DRAG && (y <= TOP || y > TOP + ROWS || x < 1 || x > cols())) { if (y >= TOP && y < FOOT) set_focus(F_EDIT); return true; }
+    int row = D->top + y - TOP - 1, col = D->left + x - 1;
+    int p = at_col(line_pos((row < 0 ? 0 : row > last ? last : row) + 1), col < 0 ? 0 : col);
+    if (k == KEY_DRAG) { D->anchor = from; D->cur = p; }
+    else {
+        set_focus(F_EDIT);
+        D->anchor = -1;
+        D->cur = from = p;
+        grab = true;
+        if (k == KEY_DBLCLICK && p < D->len && D->t[p] != '\n') {      /* cele slovo */
+            int a = p, b = p + 1;
+            while (a > 0 && same_word(D->t[a - 1], D->t[p])) a--;
+            while (b < D->len && same_word(D->t[b], D->t[p])) b++;
+            D->anchor = from = a;
+            D->cur = b;
+        }
+    }
+    D->typing = false;
+    D->want = col_of(D->cur);
+    return true;
+}
+
 int edit_count(void) { return ndoc; }
 
 /* neulozeny text jde do relace cely, ulozeny se znovu precte z disku */
@@ -1251,12 +1306,12 @@ bool edit_run(const char *path, bool readonly)
                 k = terms_step(&ts);
                 note = NULL;
                 if (k == KEY_ESC) set_focus(F_EDIT);
-                else if (k) window_key(k);
+                else if (k && !mouse(k)) window_key(k);
                 continue;
             }
-            k = getkey();
+            k = getkey_mouse();
             note = NULL;
-            if (window_key(k)) continue;
+            if (mouse(k) || window_key(k)) continue;
             if (focus == F_PANEL) action(panel_key(k)); else edit_key(k);
         }
         session_pop();

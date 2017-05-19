@@ -1,4 +1,4 @@
-KalashOS 4.4
+KalashOS 4.5
 ===============================
 
 Rychlý start:
@@ -64,6 +64,9 @@ Editor a weby:
   Ctrl+Mezera, Ctrl+1  přepnutí záložky
   Ctrl+O               otevře soubor napsaný v nové záložce, jinak výběr
   F1                   všechny klávesy
+
+Myš funguje v editoru, Commanderu, nastavení i dialozích: kliknutí vybere,
+dvojklik otevře, tažení označí text a na klávesy v dolní liště jde klikat.
 
 Klávesnice se přepíná mezi CZ a US klávesou F12.
 Na CZ klávesnici: \ je AltGr+Q, * je AltGr+- , > je AltGr+. , | je AltGr+W

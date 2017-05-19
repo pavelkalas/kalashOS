@@ -184,6 +184,20 @@ int panel_key(int k)
     return A_NONE;
 }
 
+int panel_mouse(int k, int r)                       /* r = radek uvnitr panelu */
+{
+    if (k == KEY_WHEELUP || k == KEY_WHEELDN) return panel_key(k == KEY_WHEELUP ? KEY_UP : KEY_DOWN);
+    if (panel == P_MENU) {
+        if (r < 0 || first + r >= NITEM || !items[first + r].go) return A_NONE;
+        row = first + r;
+        return key_menu(KEY_ENTER);
+    }
+    if (panel == P_DOC) { doc_click(r); return k == KEY_DBLCLICK ? A_EXAMPLE : A_NONE; }
+    if (r < 3 || wtop + r - 3 >= found()) return A_NONE;
+    wsel = wtop + r - 3;
+    return k == KEY_DBLCLICK ? A_WORD : A_NONE;
+}
+
 void panel_session(Ses *s)
 {
     panel = ses_int(s, panel, P_MENU, P_DOC);

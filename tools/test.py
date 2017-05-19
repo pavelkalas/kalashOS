@@ -81,6 +81,23 @@ class VM:
             else:
                 self.key(NAMES.get(c, c))
 
+    def mys(self, x, y, *deje):
+        """Ukazatel na znak x, y (absolutne, jako v okne QEMU); deje: klik, dvoj, dolu, nahoru, kolo+, kolo-"""
+        self.qmp('input-send-event', events=[{'type': 'abs', 'data': {'axis': a, 'value': int((v + .5) * 32767 / m)}} for a, v, m in (('x', x, self.w), ('y', y, self.h))])
+        time.sleep(.03)
+        for d in deje:
+            if d == 'dvoj':                             # aby se nepocital s predchozim kliknutim
+                time.sleep(.5)
+            b = {'kolo+': 'wheel-down', 'kolo-': 'wheel-up'}.get(d, 'left')
+            for stav in {'klik': [1, 0], 'dvoj': [1, 0, 1, 0], 'dolu': [1], 'nahoru': [0]}.get(d, [1, 0]):
+                self.qmp('input-send-event', events=[{'type': 'btn', 'data': {'button': b, 'down': bool(stav)}}])
+                time.sleep(.03)
+        time.sleep(.12)
+
+    def najdi(self, text):
+        """Souradnice textu na obrazovce."""
+        return next((l.index(text), y) for y, l in enumerate(self.wait(text, 10).split('\n')) if text in l)
+
     def raw(self):
         f = os.path.join(self.tmp, 'vram')
         self.qmp('pmemsave', val=SHOWN, size=self.w * self.h * 2, filename=f)
@@ -1855,7 +1872,8 @@ def relace_po(img, tmp, **druhe):
     vm.key('f8')
     vm.wait('CSS Docs')
     vm.keys('c', 'ret', 'down', 'down', 'down')
-    cekej(lambda: '#jmeno' in panel().split('─')[-1], 'dokumentace')
+    cekej(lambda: 'Prvek s id=' in panel(), 'dokumentace')
+    time.sleep(.3)                                  # az se dokresli
     pred = vm.screen().split('\n')[2:]
     vypni(vm, img)
 
@@ -2223,6 +2241,193 @@ def prava(vm):
     check('správce PAVEL povolil: SETTINGS' in s, 'povoleni je v protokolu', s)
     vm.cmd('perm ucto /d')
     check('UCTO' not in vm.cmd('perm'), 'zruseni pravidla')
+
+
+def ukazatel(vm):
+    """Kde je ukazatel mysi: znak s prohozenymi barvami proti stavu bez mysi."""
+    ted = vm.raw()
+    vm.keys('f12', 'f12')                           # klavesa ukazatel schova
+    time.sleep(.15)
+    bez = vm.raw()
+    r = [(i // 2 % vm.w, i // 2 // vm.w) for i in range(1, len(ted), 2) if ted[i] != bez[i] and ted[i] == (bez[i] >> 4 | (bez[i] & 15) << 4)]
+    return r
+
+
+def mys(vm):
+    vm.key('f12')
+    check('mouse: virtuální (vmmouse), s kolečkem' in vm.cmd('dmesg', 'mouse'), 'mys nalezena', vm.screen())
+    vm.cmd('md m')
+    vm.type('copy con m\\t.txt\n')
+    vm.wait('Ctrl+Z')
+    vm.type(''.join(f'radek {i} alfa_{i} beta\n' for i in range(1, 91)))
+    vm.key('ctrl-z')
+    vm.wait('PŘIPRAVEN')
+    vm.type('cls\n')
+    vm.wait('PŘIPRAVEN')
+    vm.mys(40, 20)
+    check((40, 20) in ukazatel(vm), 'ukazatel je tam, kde mys hostitele')
+    x, y = vm.najdi('F2')
+    vm.mys(x + 3, y, 'klik')                        # napoveda dole funguje jako tlacitka
+    vm.wait('Kalash Commander')
+    vm.shot('46-mys-kc')
+    x, y = vm.najdi('M       ')
+    vm.mys(x + 1, y, 'klik')
+    cekej(lambda: row(vm, vm.h - 2).split()[0] == 'M', 'KC: kliknuti vybere')
+    vm.mys(x + 1, y, 'dvoj')
+    vm.wait('T.TXT')
+    x, y = vm.najdi('SKRIPTY')
+    vm.mys(x, y, 'klik')
+    check('SKRIPTY' in row(vm, vm.h - 2), 'KC: kliknuti prepne panel', row(vm, vm.h - 2))
+    vm.mys(x, y, 'kolo+')
+    check('SKRIPTY' not in row(vm, vm.h - 2), 'KC: kolecko')
+    x, y = vm.najdi('T.TXT')
+    vm.mys(x, y, 'klik')
+    x, y = vm.najdi('F8Smaž')
+    vm.mys(x, y, 'klik')
+    vm.wait('Smazat soubor T.TXT?')
+    x, y = vm.najdi('Ne  ')
+    vm.mys(x, y, 'klik')
+    time.sleep(.2)
+    x, y = vm.najdi('T.TXT')
+    vm.mys(x, y, 'dvoj')
+    vm.wait('VKLÁDÁNÍ')
+
+    x, y = vm.najdi('radek 5 ')
+    vm.mys(x + 9, y, 'klik')
+    check('Řádek 5/91  Sloupec 10' in row(vm, vm.h - 1), 'editor: kliknuti presune kurzor', row(vm, vm.h - 1))
+    vm.mys(x + 9, y, 'dvoj')
+    vm.type('X')
+    check('radek 5 X beta' in vm.screen(), 'editor: dvojklik oznaci slovo', vm.screen())
+    x, y = vm.najdi('radek 7 ')
+    vm.mys(x, y, 'dolu')
+    vm.mys(x + 3, y + 1)
+    vm.mys(x + 5, y + 2, 'nahoru')
+    vm.type('Y')
+    check('\n║Y 9 alfa_9 beta' in '\n' + vm.screen(), 'editor: tazeni oznaci text', vm.screen())
+    vm.mys(x + 5, y, 'kolo+', 'kolo+')
+    check('radek 6 ' not in vm.screen() and 'radek 40 ' in vm.screen(), 'editor: kolecko posune text', vm.screen())
+    vm.mys(x + 5, y, 'kolo-', 'kolo-', 'kolo-')
+    check('radek 1 ' in vm.screen(), 'editor: a zpatky')
+    x, y = vm.najdi('F8Menu')
+    vm.mys(x, y, 'klik')
+    x, y = vm.wait('Nový editor') and vm.najdi('Nový editor')
+    vm.mys(x, y, 'klik')
+    vm.wait('2 Nový')
+    vm.shot('47-mys-editor')
+    x, y = vm.najdi('*T.TXT')
+    vm.mys(x, y, 'klik')
+    check('/89' in row(vm, vm.h - 1), 'editor: zalozky', row(vm, vm.h - 1))
+    x, y = vm.najdi('F7Terminál')
+    vm.mys(x, y, 'klik')
+    vm.wait('TERMINÁL')
+    vm.type('dir')
+    x, y = vm.najdi('radek 3 ')
+    vm.mys(x, y, 'klik')
+    vm.wait('VKLÁDÁNÍ')
+    vm.type('Q')
+    check('Qradek 3' in vm.screen(), 'z terminalu kliknutim do textu', vm.screen())
+    vm.mys(20, vm.h - 5, 'klik')
+    vm.wait('TERMINÁL')
+    vm.keys('ret')
+    vm.wait('Výpis adresáře')
+    vm.mys(20, vm.h - 5)
+    vm.mys(5, 5, 'klik')
+    vm.keys('f10')
+    vm.wait('Uložit před')
+    x, y = vm.najdi('Ne  ')
+    vm.mys(x, y, 'klik')
+    vm.wait('Kalash Commander')
+    vm.keys('esc')
+    vm.wait('PŘIPRAVEN')
+    vm.type('settings\n')
+    vm.wait('Nastavení systému')
+    x, y = vm.najdi('Síť')
+    vm.mys(x, y, 'klik')
+    vm.wait('DHCP')
+    x, y = vm.najdi('Zabezpečení')
+    vm.mys(x, y, 'klik')
+    vm.wait('Pokusů')
+    vm.mys(60, 3, 'klik')
+    vm.mys(60, 3, 'klik')                           # vybrat a zmenit
+    vm.key('esc')
+    x, y = vm.najdi('F10Konec')
+    vm.mys(x, y, 'klik')
+    vm.wait('PŘIPRAVEN')
+    for _ in range(3):
+        vm.cmd('help')
+    vm.mys(20, 20, 'kolo-')
+    vm.wait('HISTORIE')
+    vm.keys('esc')
+    vm.type('cls\nout("p", mouse())\n'.replace('out("p", mouse())', 'copy con p.ks'))
+    vm.wait('Ctrl+Z')
+    vm.type('while not mouse().b { sleep(10) }\nm = mouse()\nprint("MYS", m.x, m.y)\n')
+    vm.key('ctrl-z')
+    vm.type('p\n')
+    time.sleep(.5)
+    vm.mys(33, 11, 'dolu', 'nahoru')
+    vm.wait('MYS 33 10')
+
+    # bez vmmouse posila mys jen posuny
+    with tempfile.TemporaryDirectory() as tmp:
+        img = os.path.join(tmp, 'c.img')
+        subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, KERNEL, img], check=True, stdout=subprocess.DEVNULL)
+        v = boot(img, tmp, extra=('-machine', 'vmport=off'))
+        try:
+            v.key('f12')
+            check('mouse: PS/2, s kolečkem' in v.cmd('dmesg', 'mouse'), 'mys PS/2')
+            posun(v, -3000, -3000)
+            posun(v, 81, 161)
+            check((10, 10) in ukazatel(v), 'PS/2: ukazatel', ukazatel(v))
+            posun(v, 3000, 3000)
+            posun(v, -8 * (v.w - 1 - v.najdi('F2')[0]), 0)
+            v.qmp('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': True}}])
+            v.wait('Kalash Commander')
+            v.type('w')
+            cekej(lambda: 'WEB' in row(v, v.h - 2), 'klavesnice funguje dal')
+        finally:
+            v.p.kill()
+            v.p.wait()
+
+
+def posun(vm, dx, dy):
+    while dx or dy:                                 # paket PS/2 unese nejvys 255 bodu
+        a, b = max(-100, min(100, dx)), max(-100, min(100, dy))
+        vm.qmp('input-send-event', events=[{'type': 'rel', 'data': {'axis': 'x', 'value': a}}, {'type': 'rel', 'data': {'axis': 'y', 'value': b}}])
+        dx -= a
+        dy -= b
+        time.sleep(.015)
+    time.sleep(.1)
+
+
+def zvuk(vm0):
+    """Tony z reproduktoru se nahraji do souboru a zmeri se jejich vyska."""
+    with tempfile.TemporaryDirectory() as tmp:
+        img, wav = os.path.join(tmp, 'c.img'), os.path.join(tmp, 'z.wav')
+        subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, KERNEL, img], check=True, stdout=subprocess.DEVNULL)
+        zapis(img, tmp, '/T.KS', 'sound(440, 400)\nsound(0, 200)\nsound(1000, 400)\nwhile sound(0, 10) > 1 { sleep(20) }\nprint("DOHRANO")\n')
+        zapis(img, tmp, '/U.KS', 'sound(3000, 9000)\nsleep(200)\nsound(0)\nprint("TICHO")\n')
+        vm = boot(img, tmp, extra=('-audiodev', f'wav,id=s,path={wav}', '-machine', 'pcspk-audiodev=s'))
+        try:
+            vm.key('f12')
+            vm.cmd('t', 'DOHRANO')
+            vm.cmd('u', 'TICHO')
+            time.sleep(1)
+            vm.quit()
+        finally:
+            if vm.p.poll() is None:
+                vm.p.kill()
+                vm.p.wait()
+        d = open(wav, 'rb').read()
+        rate = int.from_bytes(d[24:28], 'little')
+        v = memoryview(d[44:len(d) & ~3]).cast('h')[::2]
+        tony, n = [], rate // 20
+        for i in range(0, len(v) - n, n):               # po 50 ms spocitat, kolikrat signal prejde pres stred
+            c = v[i:i + n]
+            stred = (max(c) + min(c)) / 2
+            tony.append(sum((a > stred) != (b > stred) for a, b in zip(c, c[1:])) * 10 if max(c) - min(c) > 2000 else 0)
+        kolik = {hz: sum(abs(t - hz) <= 60 for t in tony) for hz in (440, 1000, 3000)}
+        check(5 <= kolik[440] <= 10 and 5 <= kolik[1000] <= 10, 'tony maji spravnou vysku i delku', (kolik, tony))
+        check(2 <= kolik[3000] <= 8, 'sound(0) ton utne', (kolik, tony))
 
 
 def volny_port():
@@ -2913,6 +3118,13 @@ def zkus_uefi(cil, klavesnice, shot=None, za_chodu=False, karta='e1000'):
             vm.key('f12')
             check('10.0.2.15' in vm.cmd('net', 'Odesláno'), f'UEFI {karta}: sit')
             check(vm.cmd('ping 10.0.2.2 2', 'Odesláno').count('ms') >= 2, f'UEFI {karta}: ping')
+            if 'usb-mouse' in ' '.join(klavesnice):
+                check('myší 1' in vm.cmd('dmesg', 'myší 1'), f'UEFI {cil}: USB mys', vm.screen())
+                posun(vm, -3000, -3000)
+                posun(vm, 81, 161)
+            else:
+                vm.mys(10, 10)
+            check((10, 10) in ukazatel(vm), f'UEFI {cil}: ukazatel mysi', ukazatel(vm))
             vm.qmp('system_powerdown')
             check(vm.p.wait(timeout=15) == 0, f'UEFI {cil}: vypnuti tlacitkem')
             vm = VM(t, tmp, disk=disk, size=(160, 50))
@@ -3002,7 +3214,7 @@ def uefi(vm):
 
 def uefi2(vm):                                          # klavesnice za dvema rozbocovaci
     zkus_uefi('ide-hd,bus=ide.1', ['-device', 'qemu-xhci,id=kx', '-device', 'usb-hub,bus=kx.0,port=1', '-device', 'usb-hub,bus=kx.0,port=1.2',
-                                   '-device', 'usb-kbd,bus=kx.0,port=1.2.3'], karta='virtio-net-pci')
+                                   '-device', 'usb-kbd,bus=kx.0,port=1.2.3', '-device', 'usb-mouse,bus=kx.0,port=1.2.4', '-machine', 'i8042=off'], karta='virtio-net-pci')
 
 
 def uefi3(vm):
@@ -3010,7 +3222,7 @@ def uefi3(vm):
 
 
 PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, karty, karty2, jednotky, prava, nahravani, aktualizace, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
+         jazyk2, ukazky, sit, karty, karty2, jednotky, prava, nahravani, aktualizace, mys, zvuk, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
          server, cd, cd2, uefi, uefi2, uefi3, cd_uefi, cd_uefi2]
 TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]
@@ -3024,7 +3236,7 @@ if len(sys.argv) > 4:                               # jen vybrane casti
 start = time.time()
 webtmp = tempfile.TemporaryDirectory()
 WEB = web(webtmp.name)[0]
-with ThreadPoolExecutor(max(1, min(len(PARTS), os.cpu_count() or 2))) as ex:
+with ThreadPoolExecutor(max(1, min(len(PARTS), (os.cpu_count() or 2) * 3 // 2))) as ex:
     errors = [e for e in ex.map(run_part, PARTS) if e]
 for e in errors:
     print('SELHALO', e)

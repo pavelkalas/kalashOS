@@ -171,6 +171,7 @@ static void gfx_init(int w, int h)
     v_kind = "VESA BIOS";
 }
 
+static int  mcell = -1;                         /* znak pod ukazatelem mysi */
 static bool held;                               /* v_hold(): menit jen cell[], na obrazovku nic */
 
 static void flush(int i)
@@ -182,9 +183,20 @@ static void flush(int i)
         a = blinkm[i] == BL_DIM ? a ^ 0x08 : blinkm[i] == BL_HIDE ? (a & 0xF0) | a >> 4 : (u8)(a << 4 | a >> 4);
         c = a << 8 | (c & 0xFF);
     }
+    if (i == mcell) c = (c & 0xFF) | (u16)((c >> 8 & 15) << 12 | (c >> 12) << 8);
     if (shown[i] == c) return;
     shown[i] = c;
     if (fb) draw_cell(i); else vram[i] = c;
+}
+
+void v_mouse(int at)
+{
+    int was = mcell;
+    if (at >= N) at = -1;
+    if (at == was) return;
+    mcell = at;
+    if (was >= 0 && was < N) flush(was);
+    if (at >= 0) flush(at);
 }
 
 void v_put(int x, int y, u8 ch, u8 attr, u8 blink)
@@ -449,8 +461,11 @@ int term_history(void)
         }
         v_text(term_left + term_cols - 14, TERM_TOP, " \x18\x19 HISTORIE ", 0x5F, BL_SWAP);
         session_hold(true);                         /* na obrazovce neni to, co v terminalu */
-        k = getkey();
+        k = getkey_mouse();
         session_hold(false);
+        if (k == KEY_WHEELUP) { off += 3; continue; }
+        if (k == KEY_WHEELDN) { off -= 3; continue; }
+        if (k == KEY_CLICK || k == KEY_DBLCLICK || k == KEY_DRAG) continue;
         if (k == KEY_PGUP) off += TERM_ROWS - 1;
         else if (k == KEY_PGDN) off -= TERM_ROWS - 1;
         else if (k == KEY_UP) off++;

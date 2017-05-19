@@ -1120,6 +1120,26 @@ static V f_keydown(ARGS)                            /* drzi se klavesa? jmena ja
 }
 static V f_keyhit(ARGS) { NOUSE; return kbd_hit() ? keyname(getkey()) : vstr(""); }
 
+static V f_mouse(ARGS)                              /* {x, y, b}: znak pod mysi a drzene leve tlacitko */
+{
+    NOUSE;
+    int x, y, b;
+    ui_idle();
+    mouse_state(&x, &y, &b);
+    int v[3] = { x - term_left, y - TERM_TOP, b & 1 };
+    V m = vmap();
+    for (int i = 0; i < 3; i++) { V k = vstrn("xyb" + i, 1); mset(m.m, k.s, vint(v[i])); drop(k); }
+    return m;
+}
+
+static V f_sound(ARGS)
+{
+    int hz = clamp(I(a, 0), 0, 12000), ms = n > 1 ? clamp(I(a, 1), 0, 10000) : hz ? 100 : 0;
+    if (hz && hz < 20) hz = 20;
+    sound(hz, ms ? (ms + 9) / 10 : 0);
+    return vint(sound_left());
+}
+
 static V f_sleep(ARGS)
 {
     (void)n;
@@ -2011,7 +2031,7 @@ static const BI builtins[] = {
     { "print", 0, MAXARGS, f_print }, { "out", 0, MAXARGS, f_out }, { "cls", 0, 0, f_cls }, { "at", 2, 2, f_at },
     { "color", 0, 1, f_color }, { "put", 3, 3, f_put }, { "frame", 1, 1, f_frame }, { "box", 4, 5, f_box }, { "width", 0, 0, f_width },
     { "height", 0, 0, f_height }, { "cursor", 1, 1, f_cursor }, { "input", 0, 1, f_input }, { "key", 0, 0, f_key },
-    { "keyhit", 0, 0, f_keyhit }, { "keydown", 1, 1, f_keydown }, { "sleep", 1, 1, f_sleep }, { "msg", 2, 2, f_msg }, { "ask", 2, 2, f_ask },
+    { "keyhit", 0, 0, f_keyhit }, { "keydown", 1, 1, f_keydown }, { "mouse", 0, 0, f_mouse }, { "sound", 1, 2, f_sound }, { "sleep", 1, 1, f_sleep }, { "msg", 2, 2, f_msg }, { "ask", 2, 2, f_ask },
     { "len", 1, 1, f_len }, { "str", 1, 1, f_str }, { "int", 1, 1, f_int }, { "type", 1, 1, f_type },
     { "upper", 1, 1, f_upper }, { "lower", 1, 1, f_lower }, { "sub", 2, 3, f_sub }, { "find", 2, 3, f_find },
     { "replace", 3, 3, f_replace }, { "split", 2, 2, f_split }, { "join", 2, 2, f_join }, { "trim", 1, 1, f_trim },
@@ -2096,6 +2116,7 @@ int script_run(const char *path, int argc, char **argv)
     S = st.up;
     pool = old;
     v_hold(false);
+    if (script_stopped) sound(0, 0);
     if (!S) v_cursor_show(true);
     term_color(term_base);
     return st.ended ? 0 : script_error_line;

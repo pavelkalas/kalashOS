@@ -13,6 +13,12 @@ flock -n 9 || { echo "KalashOS s timto diskem uz bezi v jinem okne. Nejdriv ho z
 ACCEL=
 [ -w /dev/kvm ] && ACCEL="-accel kvm"
 
+# Zvuk reproduktoru: Linux i WSLg maji PulseAudio; kdyz nejede, hraje se potichu
+SOUND=
+for a in pa,id=snd0 pa,id=snd0,server=unix:/mnt/wslg/PulseServer; do
+    echo quit | timeout 5 qemu-system-i386 -M none -display none -monitor stdio -audiodev "$a" >/dev/null 2>&1 && { SOUND="-audiodev $a -machine pcspk-audiodev=snd0"; break; }
+done
+
 # hodnota z nastaveni, jen cislice a tecky (jde do prikazove radky)
 get() { printf '%s\n' "$CFG" | sed -n "s/^$1=\([0-9.][0-9.]*\)\$/\1/p" | head -n 1; }
 # vezme QEMU takovou sit? (volny port, platne adresy)
@@ -36,7 +42,7 @@ while :; do
         if try "$NET,$fwd"; then NET="$NET,$fwd" HOST="$p:$GPORT:$GIP"; break; fi
     done
     [ -n "$HOST" ] && echo "HTTP server z KalashOS bude na http://localhost:$p/ (prikaz SERVE)"
-    qemu-system-i386 -name KalashOS -m 64 -cpu max $ACCEL -accel tcg \
+    qemu-system-i386 -name KalashOS -m 64 -cpu max $SOUND $ACCEL -accel tcg \
         -netdev "$NET" -device e1000,netdev=n0 \
         -fw_cfg name=opt/kalash/host,string="${HOST:-0}" -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -drive file="$IMG",format=raw,if=ide,file.locking=off -rtc base=localtime \

@@ -104,6 +104,11 @@ static const Entry docs[] = {
 { "Vstup a čas", "keydown", "keydown(klavesa)", "klavesa   jméno jako u key, navíc\n          \"SHIFT\", \"CTRL\", \"ALT\"",
   "Vrátí 1, dokud se klávesa drží. Pro plynulý pohyb ve hrách, zvládne i víc kláves najednou.",
   "cls()\nx = 0\nfor i = 1 to 60 {\n    if keydown(\"RIGHT\") { x += 1 }\n    if keydown(\"LEFT\") { x = max(0, x - 1) }\n    put(x, 3, \" O \")\n    sleep(30)\n}\n" },
+{ "Vstup a čas", "mouse", "mouse()", "", "Kde je myš: mapa se znakem x, y od levého horního rohu a b = 1, když se drží levé tlačítko.",
+  "cls()\nfor i = 1 to 60 {\n    m = mouse()\n    put(0, 0, m.x + \", \" + m.y + \"   \")\n    if m.b { put(m.x, m.y, \"*\") }\n    sleep(20)\n}\n" },
+{ "Vstup a čas", "sound", "sound(hz, ms)", "hz   výška tónu, 0 = pauza\nms   délka, nepovinná (100)",
+  "Zahraje tón reproduktorem počítače a nečeká na konec, další tóny se řadí za sebe. Samotné sound(0) vše utiší. Vrátí, kolik tónů zbývá.",
+  "for t in [262, 294, 330, 349, 392] {\n    sound(t, 120)\n}\nwhile sound(0, 10) > 1 { sleep(50) }\n" },
 { "Vstup a čas", "sleep", "sleep(ms)", "ms   milisekundy, přesnost 10 ms", "Počká zadanou dobu.", "for i = 3 to 1 step -1 {\n    print(i)\n    sleep(200)\n}\n" },
 { "Vstup a čas", "date", "date()", "", "Dnešní datum jako text DD.MM.RRRR.", "print(\"Dnes je\", date())\n" },
 { "Vstup a čas", "time", "time()", "", "Čas jako text HH:MM:SS.", "print(sub(time(), 0, 5))\n" },
@@ -493,6 +498,18 @@ bool doc_key(int k)
     }
     if (sel != old) scroll = 0;
     return true;
+}
+
+void doc_click(int r)
+{
+    const char *g = "";
+    int line = 0, n = count();
+    if (r < 0 || r >= page_rows) return;
+    for (int i = 0; i < n; i++, line++) {
+        const char *gi = get(i).group;
+        if (strcmp(g, gi)) { g = gi; line++; }
+        if (line == top + r) { if (sel != i) scroll = 0; sel = i; return; }
+    }
 }
 
 /* ---- popis: poskladat radky a zobrazit vyrez ---- */

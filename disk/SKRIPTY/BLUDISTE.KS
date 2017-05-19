@@ -13,6 +13,7 @@ RYCHLOST = 850                  # chůze za sekundu, 256 = jedno políčko
 OTACENI = 500                   # otáčení za sekundu, 1024 = celý kruh
 DUCH = 150                      # rychlost duchů, v každé úrovni o něco víc
 ZIVOTY = 3
+ZVUK = true
 SNIMEK = 20                     # ms na snímek, nejméně 10; méně = plynulejší
 
 # ---- obrazovka ----
@@ -298,16 +299,23 @@ func krok(dx, dy) {             # každý směr zvlášť, aby se dalo klouzat p
     if not mapa[y / 256 * N + px / 256] { py += dy }
 }
 
+func hraj(tony, ms) {           # tóny se hrají na pozadí, hra na ně nečeká
+    if not ZVUK { return }
+    sound(0)                    # nový zvuk přeruší předchozí
+    for t in tony { sound(t, ms) }
+}
+
 func vystrel() {
     if not naboje { return }
     naboje -= 1
+    hraj([900, 600, 350], 20)
     blesk = 100
     let cil = -1
     for i = 0 to len(veci) - 1 {                        # nejbližší duch u středu, který není za zdí
         let o = veci[i]
         if o.druh == "duch" and o.hl > 60 and o.hl < hloubka[W / 2] and abs(o.bok) < 90 { cil = i }
     }
-    if cil >= 0 { pop(veci, cil) ; body += 50 }
+    if cil >= 0 { pop(veci, cil) ; body += 50 ; hraj([700, 500, 900, 300, 150], 40) }
 }
 
 func ozij() {                   # duchové a sbírání věcí
@@ -330,6 +338,7 @@ func ozij() {                   # duchové a sbírání věcí
             }
             if daleko < 130 {
                 zivoty -= 1
+                hraj([220, 160, 110, 80], 90)
                 zasah = 400
                 let m = misto()
                 o.x = m[0]
@@ -339,8 +348,9 @@ func ozij() {                   # duchové a sbírání věcí
             if o.druh == "poklad" {
                 zbyva -= 1
                 body += 100
-                if not zbyva { mapa[dvere] = 5 }
-            } else { naboje += 8 }
+                hraj([660, 880, 1320], 60)
+                if not zbyva { mapa[dvere] = 5 ; hraj([523, 659, 784, 1047], 120) }
+            } else { naboje += 8 ; hraj([440, 550], 50) }
             pop(veci, i)
             continue
         }
@@ -386,6 +396,7 @@ while zivoty > 0 and not konec {
         body += 200
         uroven += 1
         hotovo = false
+        hraj([523, 523, 659, 784, 659, 784, 1047], 110)
         msg("Bludiště 3D", "Jsi venku! Body: " + body + "\nTeď úroveň " + uroven + ", bude větší a duchů přibude.")
         nova_uroven()
     }

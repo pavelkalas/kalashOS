@@ -165,6 +165,28 @@ void ui_footer(const char *keys, const char *status, u8 attr)
     if (status) ui_status(status, attr);
 }
 
+/* Napoveda se precte rovnou z obrazovky: klavesa je bila, popis za ni cerny na azurove. */
+int ui_footer_key(int x, int y)
+{
+    static const struct { const char *s; int k; } t[] = {
+        { "Esc", KEY_ESC }, { "Enter", KEY_ENTER }, { "Tab", KEY_TAB }, { "Ins", KEY_INS }, { "Del", KEY_DEL }, { "Alt+T", KEY_NEXTWIN }, { "Ctrl+Mezera", KEY_NEXTTAB } };
+    u16 c[MAX_W];
+    char b[16];
+    int n = 0;
+    if (y != (ui_bar ? ui_bar : FOOT)) return 0;
+    v_read(0, y, SCR_W, 1, c);
+    if ((c[x] & 0xFF) == ' ' && (x + 1 == SCR_W || (c[x + 1] & 0xFF) == ' ')) return 0;     /* prazdno za posledni polozkou */
+    while (x > 0 && c[x] >> 8 == 0x30) x--;
+    if (c[x] >> 8 != 0x0F) return 0;
+    while (x > 0 && c[x - 1] >> 8 == 0x0F) x--;
+    while (x < SCR_W && c[x] >> 8 == 0x0F && n < 15) b[n++] = c[x++];
+    b[n] = 0;
+    if (b[0] == 'F' && isdig(b[1])) { const char *p = b + 1; int f = parse_int(&p); return !*p && f >= 1 && f <= 11 ? KEY_F1 + f - 1 : 0; }
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) if (!strcmp(b, t[i].s)) return t[i].k;
+    if (!strncmp(b, "Ctrl+", 5) && b[5] >= 'A' && b[5] <= 'Z' && !b[6]) return CTRL(b[5]);
+    return 0;
+}
+
 void (*ui_idle_hook)(void);
 
 void ui_idle(void)
@@ -172,6 +194,7 @@ void ui_idle(void)
     net_poll();
     xhci_poll();
     if (ui_idle_hook) { ui_idle_hook(); return; }
+    mouse_draw();
     static u32 last;
     static bool cz, caps;
     v_blink_tick();
@@ -258,11 +281,14 @@ void ui_border(int x, int y, int w, int h, u8 a, bool blink)        /* okraj okn
 }
 
 #define TAB_NAME 12
+static struct { u8 x[9], w[9]; int y; } tabs[2];    /* kde jsou zalozky editoru a terminalu */
 static int tab_w(const char *s) { int n = strlen(s); return (n > TAB_NAME ? TAB_NAME : n) + 4; }
 
 void ui_tabs(int slot, int x, int y, int w, const char *const *names, int n, int cur, u8 attr, u8 on)
 {
-    int from = 0, sum = 0, end = x + w;
+    int from = 0, sum = 0, end = x + w, set = slot != SC_ETABS;
+    memset(&tabs[set], 0, sizeof tabs[set]);
+    tabs[set].y = y;
     for (int i = 0; i <= cur; i++) sum += tab_w(names[i]);
     while (from < cur && sum > w - 2) sum -= tab_w(names[from++]);      /* aktivni musi byt videt */
     for (int i = 0; i < n; i++) if (i < from) ui_scroll(slot + i, 0, -1, TAB_NAME, "", attr);
@@ -276,8 +302,17 @@ void ui_tabs(int slot, int x, int y, int w, const char *const *names, int n, int
         v_put(x + 2, y, ' ', a, BL_NONE);
         ui_scroll(slot + i, x + 3, y, tw - 4, names[i], a);             /* delsi nez 12 znaku roluje */
         v_put(x + tw - 1, y, ' ', a, BL_NONE);
+        tabs[set].x[i] = x;
+        tabs[set].w[i] = tw;
         x += tw;
     }
+}
+
+int ui_tab_at(int slot, int x, int y)
+{
+    int s = slot != SC_ETABS;
+    for (int i = 0; i < 9; i++) if (y == tabs[s].y && x >= tabs[s].x[i] && x < tabs[s].x[i] + tabs[s].w[i]) return i;
+    return -1;
 }
 
 void ui_window(int x, int y, int w, int h, u8 a, const char *title, bool warn)
@@ -320,7 +355,7 @@ static void msg_draw(int x, int y, const char *m, u8 a)
 
 int ui_ask(const char *title, const char *msg, const char *buttons, bool warn)
 {
-    int w = strlen(title) + 6, nb = 1, bw = 0, sel = 0, k;
+    int w = strlen(title) + 6, nb = 1, bw = 0, sel = 0, k, pos[9];
     int lines = msg_size(msg, &w);
     for (const char *p = buttons; *p; p++) if (*p == '|') nb++;
     bw = strlen(buttons) - (nb - 1) + nb * 4 + (nb - 1) * 2;
@@ -347,10 +382,16 @@ int ui_ask(const char *title, const char *msg, const char *buttons, bool warn)
             int e = v_text(bx + 2, y + h - 3, b, ba, BL_NONE);
             v_put(e, y + h - 3, ' ', ba, 0);
             v_put(e + 1, y + h - 3, i == sel ? 0x11 : ' ', ba, i == sel ? BL_HIDE : 0);
+            pos[i] = bx;
             bx = e + 4;
+            pos[i + 1] = bx;
         }
-        k = getkey();
-        if (k == KEY_LEFT) sel = (sel + nb - 1) % nb;
+        k = getkey_mouse();
+        if (k == KEY_CLICK || k == KEY_DBLCLICK) {
+            for (i = 0; i < nb; i++) if (mouse_y == y + h - 3 && mouse_x >= pos[i] && mouse_x < pos[i + 1] - 2) { sel = i; k = KEY_ENTER; }
+            if (k == KEY_ENTER) break;
+        }
+        else if (k == KEY_LEFT) sel = (sel + nb - 1) % nb;
         else if (k == KEY_RIGHT || k == KEY_TAB) sel = (sel + 1) % nb;
         else if (k == KEY_ENTER || k == KEY_ESC) break;
         else if (k < 256) {                         /* prvni pismeno tlacitka */
@@ -415,8 +456,11 @@ int ui_menu(const char *title, const char **items, int n, int sel)
         }
         if (top) v_put(x + w - 2, y + 1, 0x18, 0x70, BL_NONE);
         if (top + rows < n) v_put(x + w - 2, y + rows, 0x19, 0x70, BL_NONE);
-        k = getkey();
-        if (k == KEY_UP) sel = sel ? sel - 1 : n - 1;
+        k = getkey_mouse();
+        if ((k == KEY_CLICK || k == KEY_DBLCLICK) && mouse_x > x && mouse_x < x + w - 1 && mouse_y > y && mouse_y <= y + rows) { sel = top + mouse_y - y - 1; k = KEY_ENTER; }
+        else if (k == KEY_WHEELUP) sel = sel ? sel - 1 : 0;
+        else if (k == KEY_WHEELDN) sel = sel + 1 < n ? sel + 1 : sel;
+        else if (k == KEY_UP) sel = sel ? sel - 1 : n - 1;
         else if (k == KEY_DOWN) sel = (sel + 1) % n;
         else if (k == KEY_HOME) sel = 0;
         else if (k == KEY_END) sel = n - 1;

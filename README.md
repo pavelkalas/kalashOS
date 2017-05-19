@@ -30,6 +30,11 @@ uložené soubory zůstanou.
 | Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor, F11 jiný disk |
 | Všude | F12 klávesnice CZ/US |
 
+**Myš** funguje v editoru, Commanderu, nastavení a dialozích. Kliknutí vybere nebo přesune kurzor, dvojklik otevře soubor
+nebo označí slovo, tažení označí text, kolečko posouvá (v terminálu ukáže předchozí výpis) a na klávesy v liště s nápovědou
+jde klikat jako na tlačítka. Podporuje PS/2, USB pod UEFI (řadič xHCI) i virtuální počítače s QEMU nebo VMware, kde ukazatel
+sleduje myš hostitele. USB myš na počítači s BIOSem jede, jen když ji BIOS vydává za PS/2.
+
 Příkazy: `DISKS INSTALL DIR CD MD RD COPY XCOPY MOVE REN DEL DELTREE TYPE MORE EDIT TOUCH FIND
 TREE ATTRIB ECHO CLS COLOR DATE TIME KEYB MEM VOL VER KC PAUSE CALL RUN SYSMON LOG
 USER PASSWD PERM LOCK UPDATE SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
@@ -174,7 +179,8 @@ Spuštění: `RUN skript`, jen jméno skriptu, Enter v Commanderu nebo F9 v edit
 ukázky jsou v `\SKRIPTY` (`AHOJ`, `HADEJ`, `HAD`, `PISKVOR`, `UKOLY`, `HODINY`, `SIT`, `ZALOHA`).
 `BLUDISTE` je 3D hra s raycastingem: šipky, mezera střílí, M mapa, Esc konec.
 Pro vlastní hry bez blikání slouží `frame(1)` (kreslit potají) a `frame(0)` (ukázat snímek),
-pro plynulý pohyb `keydown("UP")`, které platí, dokud se klávesa drží.
+pro plynulý pohyb `keydown("UP")`, které platí, dokud se klávesa drží, pro myš `mouse()` a pro zvuk
+`sound(440, 200)`. Tóny hraje reproduktor počítače (PC speaker) na pozadí; bez něj je ticho, zvukové karty systém neumí.
 
 F9 v editoru otevře dole terminál a skript v něm běží, text zůstává nahoře. Když skript
 čeká na `input()` nebo `key()`, klávesnice patří terminálu a v jeho okraji bliká „čeká na vstup“.
@@ -283,8 +289,9 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/video.c     obraz Bochs VBE / VGA text, blikání, česká písmena, terminál
     boot/cdboot.asm    zavaděč z CD pro BIOS, ISO skládá tools/mkiso.py
     kernel/kbd.c       klávesnice PS/2
+    kernel/mouse.c     myš PS/2 a vmmouse
     kernel/efi.c       běh bez BIOSu: časovač v procesoru, stránkování pro zařízení nad 4 GB
-    kernel/xhci.c      USB klávesnice pod UEFI
+    kernel/xhci.c      USB klávesnice a myš pod UEFI
     kernel/disk.c      seznam disků; ovladače pci, ata, ahci, nvme, virtio, scsi (LSI, PVSCSI), bios
     kernel/install.c   INSTALL a DISKS
     kernel/fat.c       FAT16 a FAT32, písmena disků

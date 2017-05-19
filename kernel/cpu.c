@@ -84,12 +84,51 @@ u32 usec(void)
 u32  pci_read(u32 a)         { outl(0xCF8, 0x80000000 | a); return inl(0xCFC); }
 void pci_write(u32 a, u32 v) { outl(0xCF8, 0x80000000 | a); outl(0xCFC, v); }
 
+/* ---- zvuk: reproduktor v pocitaci, tony hraje casovac z fronty ---- */
+static volatile struct { u16 hz, len; } tones[64];
+static volatile u32 thead, ttail, tone_end;
+static bool playing;
+
+static void speaker(u32 hz)
+{
+    if (hz) {
+        u32 d = 1193182 / hz;
+        outb(0x43, 0xB6);
+        outb(0x42, d);
+        outb(0x42, d >> 8);
+    }
+    outb(0x61, (inb(0x61) & ~3) | (hz ? 3 : 0));
+}
+
+void sound(int hz, int len)                         /* do fronty; 0, 0 = ticho a fronta pryc */
+{
+    if (!hz && !len) { ttail = thead; tone_end = ticks; return; }
+    u32 n = (thead + 1) % 64;
+    if (n == ttail) return;
+    tones[thead].hz = hz;
+    tones[thead].len = len;
+    thead = n;
+}
+
+int sound_left(void) { return (thead + 64 - ttail) % 64 + playing; }
+
+static void sound_tick(void)
+{
+    if (playing && (int)(ticks - tone_end) < 0) return;
+    if (thead == ttail) { if (playing) speaker(0); playing = false; return; }
+    speaker(tones[ttail].hz);
+    tone_end = ticks + tones[ttail].len;
+    ttail = (ttail + 1) % 64;
+    playing = true;
+}
+
 /* zatizeni: v kolika ze 100 tiku za sekundu procesor nespal */
 static void timer_tick(void)
 {
     static u32 busy;
     if (!idling) busy++;
     if (!(++ticks % 10)) power_poll();
+    sound_tick();
     if (ticks % 100) return;
     load_pos = (load_pos + 1) % 120;
     load_hist[load_pos] = busy;
@@ -119,6 +158,7 @@ void isr_handler(Regs *r)
     }
     if (r->num == 0x20) timer_tick();
     else if (r->num == 0x21) kbd_irq();
+    else if (r->num == 0x2C && (int)r->num != 0x20 + net_irq_line) kbd_irq();
     else if ((int)r->num == 0x20 + net_irq_line) {
         static int alien;                           /* na sdilene lince vola nekdo, koho neobsluhujeme: vypnout ji, */
         if (net_irq()) alien = 0;                   /* sit se stejne kontroluje i v ui_idle() */

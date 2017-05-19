@@ -94,7 +94,7 @@ static void timer_start(void)
 }
 
 /* i8042: notebooky a starsi desky ho maji i pod UEFI. Vraci false, kdyz tam neni. */
-static bool ps2;
+bool efi_ps2;
 static bool ps2_wait(u8 mask, u8 want) { for (u32 t = efi_usec(); efi_usec() - t < 50000; ) if ((inb(0x64) & mask) == want) return true; return false; }
 static void ps2_start(void)
 {
@@ -111,13 +111,13 @@ static void ps2_start(void)
     outb(0x64, 0xAE); ps2_wait(2, 0);
     outb(0x60, 0xF4);                               /* klavesnice, posilej */
     if (ps2_wait(1, 1)) inb(0x60);
-    ps2 = true;
+    efi_ps2 = true;
     klog("kbd: řadič i8042");
 }
 
 void efi_tick(void)                                 /* z preruseni casovace */
 {
-    for (int i = 0; ps2 && i < 8 && inb(0x64) & 1; i++) kbd_irq();
+    for (int i = 0; efi_ps2 && i < 8 && inb(0x64) & 1; i++) kbd_irq();
     xhci_tick();
 }
 
