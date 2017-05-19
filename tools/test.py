@@ -3,7 +3,7 @@
 a nakonec overi disk nezavislymi nastroji (fsck.fat, mtools).
 Bezi v nezavislych castech soubezne, kazda ma vlastni VM a vlastni disk.
 Pouziti: test.py boot.bin kernel.bin [adresar_pro_screenshoty [cast,cast,...]]"""
-import ast, hashlib, http.client, http.server, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
+import ast, atexit, hashlib, http.client, http.server, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,7 +14,7 @@ NAMES = {' ': 'spc', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'brac
 
 
 class VM:
-    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None, uefi=False, card='e1000'):
+    def __init__(self, img, tmp, vga='std', rtc='2026-05-14T18:58:00', size=(128, 48), net='user,id=n0', extra=(), disk=None, uefi=False, card='e1000', obal=()):
         self.tmp = tmp
         self.gap = .012 if uefi else .004               # klavesnice USB hlasi stav nejvys jednou za 8 ms
         self.w, self.h = size if vga == 'std' else (80, 25)
@@ -29,7 +29,7 @@ class VM:
                      '-drive', f'if=pflash,format=raw,file={v}', *extra)
         # zapisy staci v pameti hostitele, ten pri testech nepada; bez cekani na jeho disk je sada mnohem rychlejsi
         disk, extra = ([x + ',cache=unsafe' if x.startswith('file=') and 'cache=' not in x else x for x in a] for a in (disk or ('-drive', f'file={img},format=raw,if=ide'), extra))
-        self.p = subprocess.Popen(['qemu-system-x86_64' if uefi else 'qemu-system-i386', '-m', '64', *disk,
+        self.p = subprocess.Popen([*obal, 'qemu-system-x86_64' if uefi else 'qemu-system-i386', '-m', '64', *disk,
                                    '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', card + ',netdev=n0', '-display', 'none',
                                    '-vga', vga, '-no-reboot', *extra,
                                    '-qmp', f'unix:{sock},server,nowait'])
@@ -1087,7 +1087,8 @@ def terminal(vm):
     vm.wait('  volno ')
     vm.key('esc')
     vm.wait('F7Zavřít')
-    check('rucne' in pane() and 'jmeno = input(' in text(), 'celoobrazovkovy program se vrati do terminalu', vm.screen())
+    cekej(lambda: 'rucne' in pane() and 'jmeno = input(' in text(), 'terminal se neobnovil')
+    check(True, 'celoobrazovkovy program se vrati do terminalu', vm.screen())
     vm.type('edit novy.txt\n')
     s = vm.wait('2 NOVY.TXT')
     check('1 VSTUP.KS' in s and 'VKLÁDÁNÍ' in s, 'EDIT z terminalu otevre zalozku', s)
@@ -1309,6 +1310,7 @@ def menu(vm):
     vm.wait('VKLÁDÁNÍ')
     vm.keys('down', 'down', 'home', 'right', 'right', 'f6')
     vm.wait('HTML Docs')
+    vm.wait('</table>')
     check('<table>' in right(), 'F6: jazyk podle mista v souboru', right())
     vm.keys('f6', 'f10', 'right', 'ret')
     vm.wait('PŘIPRAVEN')
@@ -2430,6 +2432,296 @@ def zvuk(vm0):
         check(2 <= kolik[3000] <= 8, 'sound(0) ton utne', (kolik, tony))
 
 
+RADIC = """
+import sys, ldb
+from samba.param import LoadParm
+from samba.samdb import SamDB
+from samba.auth import system_session
+lp = LoadParm(); lp.load(sys.argv[1])
+db = SamDB(session_info=system_session(), lp=lp)
+def uprav(kdo, **k):
+    m = ldb.Message(db.search(db.domain_dn(), expression='sAMAccountName=' + kdo, attrs=['cn'])[0].dn)
+    for a, v in k.items():
+        m[a] = ldb.MessageElement(v, ldb.FLAG_MOD_REPLACE, a)
+    db.modify(m)
+if sys.argv[2] == 'zaloz':
+    for u, h in (('jnovak', 'Modra.Obloha1'), ('sef', 'Sefovo.Heslo1'), ('spravcova', 'Jine.Heslo99'), ('zakazany', 'Modra.Obloha1'), ('vyprsely', 'Modra.Obloha1'), ('mnoho', 'Modra.Obloha1')):
+        db.newuser(u, h)
+    uprav('dc1$', servicePrincipalName=['HOST/dc1', 'HOST/dc1.firma.test', 'ldap/dc1.firma.test', 'ldap/dc1.firma.test/firma.test'])    # jinak to dela sluzba dnsupdate
+    uprav('jnovak', userPrincipalName='jan.novak@firma.cz')
+    uprav('zakazany', userAccountControl='514')
+    uprav('vyprsely', pwdLastSet='0')
+    for g, kdo in (('\u00da\u010detn\u00ed', ['jnovak']), ('Vsichni', ['\u00da\u010detn\u00ed']), ('KalashOS-Admins', ['spravcova'])):
+        db.newgroup(g)
+        db.add_remove_group_members(g, kdo)
+    db.add_remove_group_members('Domain Admins', ['sef'])
+    for i in range(90):
+        db.newgroup('Skupina%02d' % i)
+        db.add_remove_group_members('Skupina%02d' % i, ['mnoho'])
+elif sys.argv[2] == 'pocitac':
+    for m in db.search(db.domain_dn(), expression='(&(objectClass=computer)(sAMAccountName=%s$))' % sys.argv[3]):
+        print(m.dn, *(a + '=' + ','.join(sorted(map(str, m[a]))) for a in ('userAccountControl', 'dNSHostName', 'servicePrincipalName', 'msDS-SupportedEncryptionTypes', 'operatingSystem') if a in m))
+else:
+    uprav(sys.argv[3], userAccountControl=sys.argv[4])
+"""
+
+
+class Radic:
+    """Radic domeny FIRMA.TEST (Samba) v oddelene siti; s okolim nemluvi. QEMU bezi ve stejne siti, adresa 10.0.2.2 je tenhle pocitac."""
+    def __init__(self, tmp, sit=None):
+        self.d, self.p = os.path.join(tmp, 'ad' + str(bool(sit))), None
+        os.mkdir(self.d)
+        self.sit = sit.sit if sit else subprocess.Popen(['unshare', '-n', 'sh', '-c', 'ip link set lo up; ip addr add 10.0.2.2/32 dev lo; echo; exec sleep 900'], stdout=subprocess.PIPE)
+        if not sit:
+            self.sit.stdout.readline()
+        self.obal = ['nsenter', '-t', str(self.sit.pid), '-n']
+        atexit.register(self.zavri)
+        with open(self.d + '/ad.py', 'w') as f:
+            f.write(RADIC)
+        r = subprocess.run([*self.obal, 'samba-tool', 'domain', 'provision', '--targetdir=' + self.d, '--realm=FIRMA.TEST', '--domain=FIRMA', '--adminpass=Spravce.123', '--server-role=dc',
+                            '--dns-backend=SAMBA_INTERNAL', '--host-name=dc1', '--host-ip=10.0.2.2', '--option=interfaces=lo', '--option=bind interfaces only=yes'], capture_output=True, text=True)
+        check(r.returncode == 0, 'radic domeny zalozen', r.stdout[-1500:] + r.stderr[-1500:])
+        self.conf = self.d + '/etc/smb.conf'
+        s = open(self.conf).read().replace('[global]', f"""[global]
+\tserver services = ldap, kdc, dns, winbindd, rpc, cldap
+\tdcerpc endpoint servers = -winreg
+\tpid directory = {self.d}
+\tncalrpc dir = {self.d}/ncalrpc
+\twinbindd socket directory = {self.d}/wb
+\tntp signd socket directory = {self.d}/ntp""", 1)
+        s = re.sub('log file = .*', f'log file = {self.d}/log', s)
+        with open(self.conf, 'w') as f:
+            f.write(s)
+        self.py('zaloz')
+
+    def py(self, *a):
+        r = subprocess.run([*self.obal, 'python3', self.d + '/ad.py', self.conf, *a], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+        return r.stdout
+
+    def start(self):
+        self.p = subprocess.Popen([*self.obal, 'samba', '-i', '-M', 'single', '-s', self.conf], stdin=subprocess.PIPE, stdout=open(self.d + '/out', 'w'), stderr=subprocess.STDOUT, start_new_session=True)
+        def zije():
+            if self.p.poll() is not None:
+                raise AssertionError('samba skoncila: ' + open(self.d + '/out').read()[-1500:])
+            t = subprocess.run([*self.obal, 'ss', '-ltnH'], capture_output=True, text=True).stdout
+            return all(f':{x} ' in t for x in (53, 88, 389))
+        cekej(zije, 'radic domeny nebezi', 40)
+
+    def stop(self):
+        if self.p and self.p.poll() is None:
+            os.killpg(self.p.pid, 9)
+            self.p.wait()
+
+    def zavri(self):
+        self.stop()
+        self.sit.kill()
+
+
+def domena(vm0):
+    """Active Directory: pripojeni, prihlaseni, skupiny, podvrzeny radic, vypadek site."""
+    vm = None
+    with tempfile.TemporaryDirectory(dir='/dev/shm') as tmp:            # zalozeni domeny ceka na tisice zapisu, v pameti je 7x rychlejsi
+        ad = Radic(tmp)
+        try:
+            with ThreadPoolExecutor(2) as ex:
+                zly = ex.submit(Radic, tmp, ad)
+                ad.start()
+                img = os.path.join(tmp, 'disk.img')
+                subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, KERNEL, img], check=True, stdout=subprocess.DEVNULL)
+                mt('mmd', '-i', img, '::/SYSTEM')
+                zapis(img, tmp, '/SYSTEM/SETTINGS.CFG', 'sit_rucne=1\nip=10.0.2.15\nmaska=255.255.255.0\nbrana=10.0.2.2\ndns=10.0.2.2\npokusy=20\n')
+                zapis(img, tmp, '/SYSTEM/PRAVA.CFG', '\\UCTO|@ÚČETNÍ|RW\n\\VSE|@VSICHNI|R\n\\JEN|JNOVAK@FIRMA|RW\n\\JEN2|JNOVAK|RW\n')
+                vm = domena1(ad, img, tmp)
+                zly = zly.result()
+            domena2(ad, zly, vm)
+        finally:
+            if vm and vm.p.poll() is None:
+                vm.shot('chyba-domena')
+                vm.p.kill()
+                vm.p.wait()
+            ad.zavri()
+
+
+def heslo(vm, prikaz, h, ceka, okno='Heslo k doménovému účtu'):
+    vm.type('cls\n')
+    vm.wait('PŘIPRAVEN')
+    vm.type(prikaz + '\n')
+    vm.wait(okno)
+    vm.type(h + '\n')
+    s = vm.wait(ceka, 60)
+    vm.wait('PŘIPRAVEN')
+    return s
+
+
+def do_domeny(vm, jmeno, h, ceka):
+    """Na prihlasovaci obrazovce; pole se jmenem muze byt vyplnene."""
+    vm.wait('Uživatel')
+    vm.keys('up', 'end', *['backspace'] * 30)
+    vm.type(jmeno + '\n' + h + '\n')
+    return vm.wait(ceka, 60)
+
+
+def domena1(ad, img, tmp):
+    vm = boot(img, tmp, obal=ad.obal)
+    vm.key('f12')
+    s = vm.cmd('domain')
+    check('není v žádné doméně' in s, 'DOMAIN bez domeny', s)
+    s = vm.cmd('domain join firma.test')
+    check('místního správce' in s, 'bez mistniho spravce se pripojit neda', s)
+    vm.type('user add pavel\n')
+    vm.wait('Nové heslo')
+    vm.type('Tajne123\n')
+    vm.wait('znovu')
+    vm.type('Tajne123\n')
+    vm.wait('Účet vytvořen')
+    vm.cmd('md ucto')
+    vm.cmd('md vse')
+    vm.cmd('md jen')
+    vm.cmd('md jen2')
+
+    def join(jmeno, h, ceka, prikaz='domain join firma.test', prevzit=False):
+        vm.type('cls\n' + prikaz + '\n')
+        vm.wait('Jméno tohoto počítače')
+        vm.keys(*['backspace'] * 15)
+        vm.type('kalash1\n')
+        vm.wait('Účet správce domény')
+        vm.type(jmeno + '\n')
+        vm.wait('Heslo k doménovému')
+        vm.type(h + '\n')
+        if prevzit:
+            vm.wait('Převzít jeho účet?', 60)
+            vm.key('ret')
+        s = vm.wait(ceka, 60)
+        vm.wait('PŘIPRAVEN')
+        return s
+    join('administrator', 'spatne', 'Nesprávné heslo.')
+    join('nikdo', 'Spravce.123', 'Takový účet v doméně není.')
+    join('administrator', 'Spravce.123', 'nejde najít', 'domain join jina.test')
+    check('není v žádné' in vm.cmd('domain'), 'nepovedene pripojeni nic nezmeni', vm.screen())
+    s = join('Administrator', 'Spravce.123', 'Hotovo.')
+    check('firma.test (FIRMA)' in s, 'pripojeni do domeny', s)
+    vm.shot('50-domena')
+    s = ad.py('pocitac', 'KALASH1')
+    check('CN=KALASH1,CN=Computers,DC=firma,DC=test' in s and 'userAccountControl=4096' in s and 'dNSHostName=kalash1.firma.test' in s and 'HOST/KALASH1,HOST/kalash1.firma.test' in s
+          and 'EncryptionTypes=24' in s and 'KalashOS' in s, 'ucet pocitace v domene', s)
+    s = vm.cmd('type \\system\\domain.cfg')
+    s = heslo(vm, 'domain test jnovak', 'Modra.Obloha1', 'Skupiny')
+    check('JNOVAK@FIRMA, uživatel' in s and 'Účetní' in s and 'Vsichni' in s and 'Domain Users' in s, 'overeni uctu a jeho skupin', s)
+    s = heslo(vm, 'domain test jan.novak@firma.cz', 'Modra.Obloha1', 'Skupiny')
+    check('JNOVAK@FIRMA, uživatel' in s and 'Účetní' in s, 'prihlasovaci jmeno ve tvaru e-mailu', s)
+    s = heslo(vm, 'domain test FIRMA\\sef', 'Sefovo.Heslo1', 'Skupiny')
+    check('SEF@FIRMA, správce' in s and 'Domain Admins' in s, 'spravce domeny je spravce', s)
+    s = heslo(vm, 'domain test spravcova', 'Jine.Heslo99', 'Skupiny')
+    check('SPRAVCOVA@FIRMA, uživatel' in s and 'KalashOS-Admins' in s, 'dalsi skupina zatim spravce nedela', s)
+    s = vm.cmd('domain admins nenitu', 'není.')
+    s = vm.cmd('domain admins kalashos-admins', 'členové skupiny')
+    check('KalashOS-Admins' in s, 'skupina spravcu', s)
+    s = heslo(vm, 'domain test spravcova', 'Jine.Heslo99', 'Skupiny')
+    check('SPRAVCOVA@FIRMA, správce' in s, 'clen skupiny spravcu je spravce', s)
+    s = heslo(vm, 'domain test mnoho', 'Modra.Obloha1', 'Skupiny')
+    check(all('Skupina%02d' % i in s for i in range(90)), 'uzivatel v 90 skupinach', s)
+    heslo(vm, 'domain test jnovak', 'spatne', 'Neplatné jméno nebo heslo')
+    heslo(vm, 'domain test nikdo', 'spatne', 'Neplatné jméno nebo heslo')
+    heslo(vm, 'domain test zakazany', 'Modra.Obloha1', 'zakázaný nebo zamčený')
+    heslo(vm, 'domain test vyprsely', 'Modra.Obloha1', 'vypršelo')
+    heslo(vm, 'domain test jnovak@jinde.cz', 'Modra.Obloha1', 'Neplatné jméno nebo heslo')
+    check(True, 'spatne heslo, neznamy, zakazany, vyprsely a cizi ucet neprojdou')
+    return vm
+
+
+def domena2(ad, zly, vm):
+    ne = 'Přístup odepřen'
+    vm.type('cls\nlock\n')
+    vm.wait('Stanice je uzamčena')
+    check('Doména firma.test' in vm.screen(), 'prihlaseni ukazuje domenu')
+    do_domeny(vm, 'jnovak', 'spatne', 'Neplatné jméno nebo heslo')
+    time.sleep(1.2)
+    do_domeny(vm, 'zakazany', 'Modra.Obloha1', 'zakázaný')
+    vm.shot('51-domena-zakazany')
+    vm.key('ret')
+    do_domeny(vm, 'jnovak', 'Modra.Obloha1', 'JNOVAK@FIRMA  C:')
+    vm.cmd('echo ano > ucto\\a.txt')
+    check('\nano' in vm.cmd('type ucto\\a.txt'), 'skupina z domeny (s diakritikou) otevira slozku', vm.screen())
+    check(ne in vm.cmd('echo ano > vse\\a.txt'), 'vnorena skupina smi jen cist', vm.screen())
+    check('a.txt' not in vm.cmd('dir vse').lower() and ne not in vm.screen(), '... a cist smi', vm.screen())
+    vm.cmd('echo ano > jen\\a.txt')
+    check('\nano' in vm.cmd('type jen\\a.txt'), 'pravidlo pro domenove jmeno', vm.screen())
+    check(ne in vm.cmd('dir jen2'), 'pravidlo pro mistni jmeno pro domenovy ucet neplati', vm.screen())
+    check(ne in vm.cmd('type \\system\\domain.cfg') and ne in vm.cmd('type \\system\\domain.usr'), 'heslo pocitace uzivatel neprecte', vm.screen())
+    s = vm.cmd('domain')
+    check('JNOVAK@FIRMA, uživatel' in s and 'Účetní' in s, 'DOMAIN ukaze skupiny', s)
+    s = vm.cmd('passwd')
+    check('na počítači s Windows' in s, 'heslo se tu nemeni', s)
+    vm.type('cls\nsettings\n')
+    vm.wait('Povolení správce')
+    vm.type('spravcova\nJine.Heslo99\n')
+    vm.wait('Nastavení systému', 60)
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+    check(True, 'prikaz povoli spravce z domeny')
+
+    # radic zmizel: pusti se jen ten, kdo tu uz byl
+    ad.stop()
+    vm.type('cls\nlock\n')
+    vm.wait('Stanice je uzamčena')
+    do_domeny(vm, 'jnovak', 'spatne', 'Neplatné jméno nebo heslo')
+    time.sleep(1.2)
+    do_domeny(vm, 'nikdy', 'Modra.Obloha1', 'jen ten')
+    vm.shot('52-domena-vypadek')
+    vm.key('ret')
+    do_domeny(vm, 'jan.novak@firma.cz', 'Modra.Obloha1', 'JNOVAK@FIRMA  C:')
+    check('\nano' in vm.cmd('type ucto\\a.txt'), 'bez radice plati heslo a skupiny z posledniho prihlaseni', vm.screen())
+    vm.type('cls\nlock\n')
+    vm.wait('Stanice je uzamčena')
+
+    # jiny server se vydava za radic a hesla vsech uctu zna
+    zly.start()
+    do_domeny(vm, 'sef', 'Sefovo.Heslo1', 'Účet tohoto počítače')
+    vm.key('ret')
+    check('Odemkněte stanici' in vm.screen(), 'podvrzeny radic nikoho dovnitr nepusti', vm.screen())
+    zly.stop()
+
+    ad.start()
+    ad.py('ucet', 'jnovak', '514')
+    do_domeny(vm, 'jnovak', 'Modra.Obloha1', 'zakázaný')
+    vm.key('ret')
+    check('Odemkněte stanici' in vm.screen(), 'zakazany ucet se s radicem na siti neprihlasi, i kdyz tu uz byl', vm.screen())
+    do_domeny(vm, 'pavel', 'Tajne123', 'PAVEL  C:')
+    check(True, 'mistni spravce se prihlasi vzdy')
+
+    vm.type('cls\ndomain leave\n')
+    vm.wait('Odpojit počítač?')
+    vm.key('ret')
+    vm.wait('zůstal, smazat')
+    check('domain' not in vm.cmd('dir \\system').lower(), 'odpojeni smaze heslo pocitace i otisky hesel', vm.screen())
+    vm.type('cls\ndomain join firma.test sef\n')
+    vm.wait('Jméno tohoto počítače')
+    vm.keys(*['backspace'] * 15)
+    vm.type('kalash1\n')
+    vm.wait('Heslo k doménovému')
+    vm.type('Sefovo.Heslo1\n')
+    vm.wait('Převzít jeho účet?', 60)
+    vm.key('ret')
+    vm.wait('Hotovo.', 60)
+    vm.wait('PŘIPRAVEN')
+    check(True, 'opetovne pripojeni prevezme ucet')
+    vm.type('cls\ndomain leave sef\n')
+    vm.wait('Odpojit počítač?')
+    vm.key('ret')
+    vm.wait('Heslo k doménovému')
+    vm.type('Sefovo.Heslo1\n')
+    vm.wait('už v doméně není', 60)
+    check(not ad.py('pocitac', 'KALASH1'), 'odpojeni smaze i ucet pocitace')
+    vm.wait('PŘIPRAVEN')
+    vm.type('exit')
+    try:
+        vm.key('ret')
+    except (OSError, ValueError):
+        pass
+    check(vm.p.wait(timeout=10) == 0, 'domena: EXIT vypne pocitac')
+
+
 def volny_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -2938,7 +3230,8 @@ RADICE = {
 
 def spravce(vm, chyby=False):
     """Pri instalaci: ucet admin s heslem."""
-    s = vm.wait('Účet správce')
+    vm.wait('Účet správce')
+    s = vm.wait('Heslo znovu')
     check('admin' in s, 'instalace chce ucet spravce', s)
     if chyby:
         vm.type('abc\n')
@@ -2991,7 +3284,9 @@ def zkus_instalaci(name, shot=None):
             check(f' {sbernice} ' in s and '300 MB' in s, f'{name}: disk nalezen jako {sbernice}', s)
             vm.key('ret')
             spravce(vm, name == 'nvme')
-            s = vm.wait('NENÁVRATNĚ')
+            vm.wait('NENÁVRATNĚ')
+            time.sleep(.3)                              # az se dokresli
+            s = vm.screen()
             if name in ('sata', 'usb'):
                 check('100 MB EFI systém' in s and 'Windows' in s, name + ': varovani ukaze oddily GPT', s)
             if shot:
@@ -3222,7 +3517,7 @@ def uefi3(vm):
 
 
 PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, karty, karty2, jednotky, prava, nahravani, aktualizace, mys, zvuk, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
+         jazyk2, ukazky, sit, karty, karty2, jednotky, prava, nahravani, aktualizace, mys, zvuk, domena, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
          server, cd, cd2, uefi, uefi2, uefi3, cd_uefi, cd_uefi2]
 TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]
@@ -3231,6 +3526,9 @@ AFTER = {editor: persistence, sprava: prihlaseni, sit: stazene, nastaveni: po_re
 if not os.path.exists(OVMF + '/OVMF_CODE_4M.fd'):
     print('Testy UEFI se preskakuji, chybi balicek ovmf')
     PARTS = [p for p in PARTS if p not in (uefi, uefi2, uefi3, cd_uefi, cd_uefi2)]
+if not all(shutil.which(x) for x in ('samba', 'samba-tool', 'unshare', 'nsenter')) or os.geteuid():
+    print('Test Active Directory se preskakuje, chybi balicek samba-ad-dc nebo root')
+    PARTS.remove(domena)
 if len(sys.argv) > 4:                               # jen vybrane casti
     PARTS = [p for p in PARTS if p.__name__ in sys.argv[4].split(',')]
 start = time.time()

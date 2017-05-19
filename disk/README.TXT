@@ -21,6 +21,7 @@ Správa:
   USER ADD JMENO       účet s heslem, pak se přihlašuje při startu
   USER ADMIN JMENO     udělat z uživatele správce (/N zase odebrat)
   PERM UCTO PAVEL RW   do složky UCTO smí jen Pavel (a správce)
+  DOMAIN JOIN FIRMA.LOCAL   přihlašování účty z Active Directory (Windows, Samba)
   LOCK                 zamknout stanici
   UPDATE               nová verze systému, soubory zůstanou
   VOL                  disky a flashky; přepíná se napsáním D: nebo C:

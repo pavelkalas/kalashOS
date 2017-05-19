@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "4.5"
+#define OS_VER  "5.0"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -343,8 +343,9 @@ u8   log_color(const char *line);
 int  log_clear(void);
 
 /* ---- auth.c ---- */
-#define NAMELEN 21                       /* jmeno v Active Directory ma nejvys 20 znaku */
-typedef struct { char name[NAMELEN]; bool admin, domain; char groups[2048]; } Cred;     /* skupiny po radcich */
+#define NAMELEN 40                       /* v domene JMENO@FIRMA, tedy nejvys 20 + 1 + 15 znaku */
+#define PASSLEN 65
+typedef struct { char name[NAMELEN]; bool admin, domain; char groups[4096]; } Cred;     /* skupiny po radcich */
 extern Cred cred;                        /* kdo je prihlaseny */
 #define auth_user cred.name
 bool auth_admin(const char *what);       /* je to spravce? jinak se na nej zepta */
@@ -378,6 +379,11 @@ int  perm_tree(const char *abs);
 void perm_load(void);
 void perm_list(const char *abs);
 const char *perm_set(const char *abs, const char *who, const char *acc);
+
+/* ---- domain.c: Active Directory ---- */
+const char *domain_name(void);           /* domena, ve ktere pocitac je, nebo NULL */
+int  domain_login(const char *typed, const char *pw, Cred *out);     /* 0, -1 = spatne jmeno nebo heslo, -2 = popis v net_error */
+void domain_cmd(int argc, char **argv);
 
 /* ---- programy ---- */
 void shell_run(bool safe) __attribute__((noreturn));
@@ -467,6 +473,7 @@ bool net_irq(void);
 void net_poll(void);
 int  net_up(bool renew);                 /* ziska adresu z DHCP, kdyz ji jeste nemame */
 int  net_resolve(const char *host, u32 *ip);
+int  net_srv(const char *name, char (*hosts)[80], int max);     /* servery sluzby podle priority; pocet, nebo chyba */
 int  net_ping(u32 ip, u32 *us, int *ttl);
 char *net_ipstr(u32 ip, char *b);
 int  tcp_connect(u32 ip, u16 port);

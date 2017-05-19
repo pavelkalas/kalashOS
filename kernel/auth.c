@@ -27,8 +27,8 @@ static void sha256(const void *p, u32 n, u8 out[32])
 
 static void hash_password(const char *salt, const char *pw, char *hex)
 {
-    u8 b[64], d[32];
-    int sl = strlen(salt), pl = strlen(pw);         /* 16 + max 32 */
+    u8 b[16 + PASSLEN], d[32];
+    int sl = strlen(salt), pl = strlen(pw);         /* 16 + max 64 */
     memcpy(b, salt, sl);
     memcpy(b + sl, pw, pl);
     sha256(b, sl + pl, d);
@@ -52,7 +52,7 @@ void auth_secret(const char *pw, char *out)          /* heslo, ktere neni ucet (
 bool auth_secret_ok(const char *pw, const char *secret)
 {
     char salt[17], hex[65];
-    if (strlen(secret) != SECRETLEN - 1 || strlen(pw) > 32) return false;
+    if (strlen(secret) != SECRETLEN - 1 || strlen(pw) >= PASSLEN) return false;
     strlcpy(salt, secret, sizeof salt);
     hash_password(salt, pw, hex);
     return !strcmp(hex, secret + 17);
@@ -175,18 +175,31 @@ static void lock_load(void)
     if (until > most) { until = most; lock_save(); }            /* nekdo posunul hodiny */
 }
 
-/* overi heslo a spocita neuspechy; -1 = spatne, 0 = dobre, > 0 = jeste tolik sekund blokovano */
+/* overi heslo a spocita neuspechy; 0 = dobre (a v who je, kdo to je), -1 = spatne,
+ * -2 = domena ho odmitla nebo neni dostupna (duvod v net_error), > 0 = jeste tolik sekund blokovano */
+static Cred who;
 static int try_password(const char *name, const char *pw)
 {
     lock_load();
     u32 now = now_secs();
     if (until > now) return until - now;
-    char other[33];                                 /* heslo zalozene pri prepnute klavesnici CZ/US */
+    char other[PASSLEN];                            /* heslo zalozene pri prepnute klavesnici CZ/US */
     strlcpy(other, pw, sizeof other);
     for (char *p = other; *p; p++) *p = kbd_other(*p);
-    bool ok = verify(name, pw);
-    ok |= verify(name, other);
+    User *u = user_find(name);
+    bool ok = false;
+    if (u || !domain_name()) {                      /* mistni ucet ma prednost */
+        ok = verify(name, pw);
+        ok |= verify(name, other);
+        memset(&who, 0, sizeof who);
+        if (ok) { strlcpy(who.name, u->name, sizeof who.name); who.admin = u->admin; }
+    }
     memset(other, 0, sizeof other);
+    if (!u && domain_name()) {                      /* druhe rozlozeni ne, domena by pocitala dva spatne pokusy */
+        int r = domain_login(name, pw, &who);
+        if (r == -2) return r;
+        ok = !r;
+    }
     if (ok) {
         if (fails) snprintf(auth_notice, sizeof auth_notice, "Od posledního přihlášení: %d× špatné heslo. Podrobnosti ukáže LOG.", fails);
         fails = until = 0;
@@ -206,7 +219,7 @@ static int try_password(const char *name, const char *pw)
 static const char *confirm_self(void)
 {
     static char e[60];
-    char pw[33] = "", label[48];
+    char pw[PASSLEN] = "", label[80];
     if (!nusers || raised) return NULL;
     snprintf(label, sizeof label, "Vaše současné heslo (%s):", auth_user);
     if (!ui_password("Ověření", label, pw, sizeof pw)) return "";
@@ -214,6 +227,7 @@ static const char *confirm_self(void)
     memset(pw, 0, sizeof pw);
     auth_notice[0] = 0;
     if (r > 0) { snprintf(e, sizeof e, "Příliš mnoho pokusů. Zkuste to za %d s.", r); return e; }
+    if (r == -2) return net_error;
     return r ? "Nesprávné heslo." : NULL;
 }
 
@@ -231,6 +245,7 @@ void auth_list(void)
     if (!nusers) kprintf("Žádné účty - systém se spouští bez přihlášení.\nNový účet: USER ADD jméno\n");
     for (int i = 0; i < nusers; i++)
         kprintf(" %-14s%-10s%s\n", users[i].name, users[i].admin ? "správce" : "uživatel", strcmp(users[i].name, auth_user) ? "" : "(přihlášen)");
+    if (nusers && domain_name()) kprintf("\nA k tomu účty z domény %s (podrobnosti: DOMAIN).\n", domain_name());
 }
 
 const char *auth_add(const char *name)
@@ -290,6 +305,7 @@ const char *auth_del(const char *name)
     User *u = user_find(name);
     if (!u) return "Takový účet neexistuje.";
     if (nusers > 1 && !strcmp(u->name, auth_user)) return "Přihlášeného uživatele smazat nejde.";
+    if (nusers == 1 && domain_name()) return "Počítač je v doméně, poslední místní účet musí zůstat.";
     if (nusers > 1 && u->admin && admins() == 1) return "Je to jediný správce, smazat ho nejde.";
     strlcpy(gone, u->name, sizeof gone);
     if (ui_ask("Smazat účet", nusers == 1 ? "Je to poslední účet, přihlašování se vypne.\nPokračovat?"
@@ -308,6 +324,7 @@ const char *auth_passwd(const char *name)
 {
     const char *e;
     users_load();
+    if (cred.domain && !strcmp(name, auth_user)) return "Heslo k doménovému účtu změníte na počítači s Windows nebo u správce domény.";
     User *u = user_find(name);
     if (!u) return "Takový účet neexistuje. Nový založí USER ADD jméno.";
     if ((e = confirm_self())) return e;
@@ -377,18 +394,18 @@ int auth_admin_store(void)                          /* zapise ho na C:, ostatni 
 /* ---- povoleni od spravce pro jeden prikaz ---- */
 bool auth_admin(const char *what)
 {
-    char name[NAMELEN] = "", pw[33] = "", b[80];
+    char name[64] = "", pw[PASSLEN] = "", b[80];
     if (cred.admin || raised || !auth_enabled()) return true;
     snprintf(b, sizeof b, "%s smí jen správce. Jeho jméno:", what);
-    if (!ui_input("Povolení správce", b, name, 13)) return false;
+    if (!ui_input("Povolení správce", b, name, sizeof name)) return false;
     if (!ui_password("Povolení správce", "Heslo správce:", pw, sizeof pw)) return false;
     int r = try_password(name, pw);
     memset(pw, 0, sizeof pw);
     auth_notice[0] = 0;
-    User *u = user_find(name);
+    if (r == -2) { ui_msg("Povolení správce", net_error, true); return false; }
     if (r > 0) { snprintf(b, sizeof b, "Příliš mnoho pokusů. Zkuste to za %d s.", r); ui_msg("Povolení správce", b, true); return false; }
-    if (r || !u || !u->admin) { ui_msg("Povolení správce", r ? "Nesprávné jméno nebo heslo." : "Tento účet není správce.", true); return false; }
-    log_event("AUDIT", "správce %s povolil: %s", u->name, what);
+    if (r || !who.admin) { ui_msg("Povolení správce", r ? "Nesprávné jméno nebo heslo." : "Tento účet není správce.", true); return false; }
+    log_event("AUDIT", "správce %s povolil: %s", who.name, what);
     acting = NULL;
     return raised = true;
 }
@@ -399,7 +416,7 @@ void auth_drop(void) { if (raised) { raised = false; acting = &cred; } }
 void auth_login(bool lock)
 {
     static Screen saved;
-    char name[13] = "", pw[33] = "", title[160], flag[24], b[60];
+    char name[64] = "", pw[PASSLEN] = "", title[160], flag[24], b[60];
     LineEd l[2];
     int f = 0;
     void (*hook)(bool) = key_wait_hook;
@@ -417,6 +434,7 @@ void auth_login(bool lock)
     ui_footer("Enter Přihlásit|Tab Další pole|F9 Restart|F10 Vypnout|F12 CZ/US", lock ? "ZAMČENO" : "PŘIHLÁŠENÍ", lock ? 0x4F : 0x2F);
     ui_window(x, y, 48, 13, 0x1F, OS_NAME, false);
     v_text(x + 4, y + 2, lock ? "Odemkněte stanici svým účtem." : "Přihlaste se ke svému účtu.", 0x1B, BL_NONE);
+    if (domain_name()) { snprintf(b, sizeof b, "Doména %.35s", domain_name()); v_text(x + 4, y + 3, b, 0x17, BL_NONE); }
     v_text(x + 4, y + 5, "Uživatel", 0x1F, BL_NONE);
     v_text(x + 4, y + 7, "Heslo", 0x1F, BL_NONE);
     if (lock) { strlcpy(name, auth_user, sizeof name); f = 1; }
@@ -462,6 +480,11 @@ void auth_login(bool lock)
         l[1].mask = true;
         if (!r) break;
         if (r > 0) continue;
+        if (r == -2) {
+            v_fill(x + 2, y + 10, 44, 1, ' ', 0x1F);
+            ui_msg("Přihlášení", net_error, true);
+            continue;
+        }
         v_fill(x + 2, y + 10, 44, 1, ' ', 0x1F);
         int left = cfg.tries - fails;
         snprintf(b, sizeof b, left > 0 && left < 3 ? "Neplatné jméno nebo heslo, zbývá pokusů: %d" : "Neplatné jméno nebo heslo", left);
@@ -470,8 +493,7 @@ void auth_login(bool lock)
         while (ticks - s < 100) { ui_idle(); cpu_idle(); }
         kbd_flush();
     }
-    strlcpy(auth_user, user_find(name)->name, sizeof auth_user);
-    cred.admin = user_find(name)->admin;
+    cred = who;
     raised = false;
     acting = &cred;
     if (title[0]) ui_title(title, flag);

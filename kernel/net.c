@@ -5,6 +5,7 @@
 
 char net_error[160];
 NetInfo net;
+bool net_quick;                                     /* neztracet cas opakovanim (start, hledani radice) */
 static bool present;
 static Nic nic;
 static u8 *frame;                                   /* ramec, ktery se prave sklada */
@@ -263,7 +264,7 @@ static void tcp_timer(Conn *c)
     if (c->state == CLOSED || c->state == RESET) return;
     bool pending = c->state != ESTAB || c->nxt != c->una || c->tlen > 0;
     if (!pending || ticks - c->timer < c->rto) return;
-    if (++c->tries > 7) { c->state = RESET; return; }
+    if (++c->tries > (net_quick && c->state == SYN_SENT ? 3 : 7)) { c->state = RESET; return; }
     c->timer = ticks;
     if (c->rto < 1000) c->rto *= 2;
     if (c->state != ESTAB) { tcp_out(c, c->state == SYN_SENT ? 2 : 18, c->una, NULL, 0); return; }
@@ -400,7 +401,7 @@ int tcp_connect(u32 ip, u16 port)
     tcp_out(c, 2, c->una, NULL, 0);
     while (c->state == SYN_SENT) if (!idle()) { c->state = CLOSED; return E_NET; }
     if (c->state == ESTAB) return E_OK;
-    return fail(E_NET, c->tries > 7 ? "Server %s neodpovídá (port %u)" : "Server %s odmítl spojení (port %u)", net_ipstr(ip, b), port);
+    return fail(E_NET, c->tries > (net_quick ? 3 : 7) ? "Server %s neodpovídá (port %u)" : "Server %s odmítl spojení (port %u)", net_ipstr(ip, b), port);
 }
 
 int tcp_send(const void *data, int len)
@@ -542,7 +543,6 @@ static int dhcp_wait(u32 xid, int type, u8 *opt_out, u32 *yip)
     return 1;
 }
 
-bool net_quick;                                     /* pri startu neztracet cas opakovanim */
 
 static int dhcp(void)
 {
@@ -629,17 +629,29 @@ static int skip_name(const u8 *b, int i, int len)
     return len;
 }
 
-int net_resolve(const char *host, u32 *ip)
+static int get_name(const u8 *b, int i, int len, char *out, int size)     /* jmeno z odpovedi, i se zkratkami */
 {
-    static struct { char name[80]; u32 ip, when; } cache[8];
-    static int slot;
+    int n = 0;
+    for (int hops = 0; i < len && b[i] && hops < 20; ) {
+        if (b[i] >= 0xC0) { if (i + 1 >= len) return 0; i = (b[i] & 0x3F) << 8 | b[i + 1]; hops++; continue; }
+        int l = b[i++];
+        if (i + l > len || n + l + 2 > size) return 0;
+        if (n) out[n++] = '.';
+        memcpy(out + n, b + i, l);
+        n += l;
+        i += l;
+    }
+    out[n] = 0;
+    return n;
+}
+
+/* dotaz na DNS; kazdy zaznam hledaneho typu dostane take(), ta vrati true = staci */
+static int dns_query(const char *host, int want, bool (*take)(const u8 *b, int i, int l, int len, void *to), void *to)
+{
     u8 q[300];
-    if (net_parse_ip(host, ip)) return net_up(false);
     int r = net_up(false), n = 12;
     if (r) return r;
     if (!strlen(host) || strlen(host) > 250) return fail(E_NET, "Neplatné jméno serveru");
-    for (int i = 0; i < 8; i++)
-        if (cache[i].when && !stricmp(cache[i].name, host) && ticks - cache[i].when < 30000) { *ip = cache[i].ip; return E_OK; }
     if (!net.dns) return fail(E_NET, "Síť nemá server DNS");
 
     memset(q, 0, sizeof q);
@@ -655,9 +667,9 @@ int net_resolve(const char *host, u32 *ip)
         if (*p == '.') p++;
     }
     n++;
-    q[n + 1] = 1; q[n + 3] = 1;                     /* typ A, trida IN */
+    q[n + 1] = want; q[n + 3] = 1;                  /* typ, trida IN */
     n += 4;
-    for (int tries = 0; tries < 8; tries++) {
+    for (int tries = 0; tries < (net_quick ? 3 : 8); tries++) {
         u16 id = rand32(), port = 49152 + rand32() % 16000;
         p16(q, id);
         udp_listen(port);
@@ -673,26 +685,71 @@ int net_resolve(const char *host, u32 *ip)
                 continue;
             }
             udp_listen(0);
-            int i = n, rc = b[3] & 15;
+            int i = n, rc = b[3] & 15, found = 0;
             for (int a = g16(b + 6); a > 0; a--) {
                 i = skip_name(b, i, len);
                 if (i + 10 > len) break;
                 int type = g16(b + i), l = g16(b + i + 8);
-                if (type == 1 && l == 4 && i + 14 <= len) {
-                    *ip = g32(b + i + 10);
-                    strlcpy(cache[slot].name, host, sizeof cache[0].name);
-                    cache[slot].ip = *ip;
-                    cache[slot].when = strlen(host) < sizeof cache[0].name ? ticks : 0;
-                    slot = (slot + 1) % 8;
-                    return E_OK;
-                }
-                i += 10 + l;
+                i += 10;
+                if (i + l > len) break;
+                if (type == want) { found++; if (take(b, i, l, len, to)) return E_OK; }
+                i += l;
             }
-            return fail(E_NET, rc == 3 || !rc ? "Server %s neexistuje" : "DNS nezná %s", host);
+            return found ? E_OK : fail(E_NET, rc == 3 || !rc ? "Server %s neexistuje" : "DNS nezná %s", host);
         }
     }
     udp_listen(0);
     return fail(E_NET, "Server DNS neodpovídá");
+}
+
+static bool take_a(const u8 *b, int i, int l, int len, void *to)
+{
+    (void)len;
+    if (l == 4) *(u32 *)to = g32(b + i);
+    return l == 4;
+}
+
+int net_resolve(const char *host, u32 *ip)
+{
+    static struct { char name[80]; u32 ip, when; } cache[8];
+    static int slot;
+    if (net_parse_ip(host, ip)) return net_up(false);
+    int r = net_up(false);
+    if (r) return r;
+    for (int i = 0; i < 8; i++)
+        if (cache[i].when && !stricmp(cache[i].name, host) && ticks - cache[i].when < 30000) { *ip = cache[i].ip; return E_OK; }
+    *ip = 0;
+    if ((r = dns_query(host, 1, take_a, ip))) return r;
+    if (!*ip) return fail(E_NET, "Server %s neexistuje", host);
+    strlcpy(cache[slot].name, host, sizeof cache[0].name);
+    cache[slot].ip = *ip;
+    cache[slot].when = strlen(host) < sizeof cache[0].name ? ticks : 0;
+    slot = (slot + 1) % 8;
+    return E_OK;
+}
+
+typedef struct { char (*hosts)[80]; int n, max; u16 prio[8]; } Srv;
+
+static bool take_srv(const u8 *b, int i, int l, int len, void *to)
+{
+    Srv *s = to;
+    char name[80];
+    int k, pr = g16(b + i);
+    if (l < 7 || !get_name(b, i + 6, len, name, sizeof name)) return false;
+    for (k = s->n; k > 0 && s->prio[k - 1] > pr; k--)
+        if (k < s->max) { memcpy(s->hosts[k], s->hosts[k - 1], 80); s->prio[k] = s->prio[k - 1]; }
+    if (k == s->max) return false;
+    strlcpy(s->hosts[k], name, 80);
+    s->prio[k] = pr;
+    if (s->n < s->max) s->n++;
+    return false;
+}
+
+int net_srv(const char *name, char (*hosts)[80], int max)
+{
+    Srv s = { .hosts = hosts, .max = max < 8 ? max : 8 };
+    int r = dns_query(name, 33, take_srv, &s);
+    return r ? r : s.n ? s.n : fail(E_NET, "Server %s neexistuje", name);
 }
 
 /* ---- ping ---- */

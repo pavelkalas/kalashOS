@@ -50,7 +50,8 @@ $(B)/entry.o: kernel/entry.asm $(B)/real.bin $(B)/mbr.bin | $(B)
 $(B)/%.o: kernel/%.c kernel/kernel.h kernel/edit.h Makefile | $(B)
 	gcc $(CFLAGS) -c $< -o $@
 
-$(B)/http.o $(B)/auth.o $(B)/update.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
+$(B)/krb.o $(B)/domain.o: kernel/krb.h
+$(B)/http.o $(B)/auth.o $(B)/update.o $(B)/krb.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
 $(B)/http.o: kernel/cacerts.inc
 $(B)/update.o: kernel/updkey.inc
 $(B)/boot.o: kernel/logo.inc

@@ -186,6 +186,8 @@ void kmain(void)
 {
     char n[16], n2[16];
     extern u8 __image_end[], __bss_end[];
+    cred.admin = true;                              /* nez se nekdo prihlasi */
+    strlcpy(auth_user, "ADMIN", sizeof auth_user);
     cpu_init();
     efi_init();
     bios_init();

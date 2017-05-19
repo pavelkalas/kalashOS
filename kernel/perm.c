@@ -11,7 +11,7 @@ typedef struct { char path[PATHMAX], who[64]; u8 acc; } Rule;      /* who: jmeno
 static Rule rules[MAXR];
 static int nrules;
 
-Cred cred = { .name = "ADMIN", .admin = true };
+Cred cred;
 const Cred *acting;                                 /* cimi pravy se prave pracuje; NULL = system */
 
 const Cred *sys_on(void) { const Cred *o = acting; acting = NULL; return o; }

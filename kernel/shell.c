@@ -754,6 +754,7 @@ static void c_perm(Args *a)
     told(perm_set(abs, a->argc > 2 ? a->argv[2] : NULL, sw(a, 'D') ? NULL : a->argv[3]), "Práva uložena.");
 }
 
+static void c_domain(Args *a) { domain_cmd(a->argc, a->argv); }
 static void c_passwd(Args *a) { told(auth_passwd(a->argc > 1 ? a->argv[1] : auth_user), "Heslo změněno."); }
 static void c_settings(Args *a) { (void)a; settings_run(); }
 static void c_update(Args *a) { update_run(a->argc > 1 ? a->argv[1] : NULL); }
@@ -889,6 +890,7 @@ const Cmd cmds[] = {
     { "DMESG", "", "DMESG [| MORE]", "Záznam ze startu", c_dmesg },
     { "DISKS", "", "DISKS", "Disky v počítači a co na nich je", c_disks },
     { "DIR", "LS", "DIR [cesta|maska] [/W široký] [/P po stránkách] [/B jen názvy]", "Výpis adresáře", c_dir },
+    { "DOMAIN", "", "DOMAIN    DOMAIN JOIN firma.local [účet] [řadič]    DOMAIN TEST účet    DOMAIN ADMINS skupina|-    DOMAIN LEAVE [účet]", "Active Directory", c_domain },
     { "ECHO", "", "ECHO text | ON | OFF    ECHO text > soubor", "Vypíše text", c_echo },
     { "EDIT", "", "EDIT [soubor] [/R jen pro čtení]", "Textový editor", c_edit },
     { "EXIT", "SHUTDOWN", "EXIT", "Vypne počítač", c_exit },
@@ -992,7 +994,7 @@ static bool audited(const Cmd *c)
 /* co smi jen spravce */
 static bool admin_only(const Cmd *c, const Args *a)
 {
-    return c->fn == c_settings || c->fn == c_install || c->fn == c_update || (c->fn == c_user && a->argc > 1) || (c->fn == c_log && sw(a, 'C'))
+    return c->fn == c_settings || c->fn == c_install || c->fn == c_update || ((c->fn == c_user || c->fn == c_domain) && a->argc > 1) || (c->fn == c_log && sw(a, 'C'))
         || ((c->fn == c_date || c->fn == c_time) && a->argc > 1) || (c->fn == c_perm && (a->argc > 2 || sw(a, 'D')))
         || (c->fn == c_passwd && a->argc > 1 && stricmp(a->argv[1], auth_user));
 }

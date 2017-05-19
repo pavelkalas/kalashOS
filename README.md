@@ -37,7 +37,7 @@ sleduje myš hostitele. USB myš na počítači s BIOSem jede, jen když ji BIOS
 
 Příkazy: `DISKS INSTALL DIR CD MD RD COPY XCOPY MOVE REN DEL DELTREE TYPE MORE EDIT TOUCH FIND
 TREE ATTRIB ECHO CLS COLOR DATE TIME KEYB MEM VOL VER KC PAUSE CALL RUN SYSMON LOG
-USER PASSWD PERM LOCK UPDATE SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
+USER PASSWD PERM LOCK UPDATE DOMAIN SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
 Podrobnosti vypíše `HELP příkaz`. Fungují masky (`*.TXT`), přesměrování (`>`, `>>`, `| MORE`)
 a dávky `.BAT` s parametry `%1`–`%9`; po startu se spustí `AUTOEXEC.BAT`.
 
@@ -267,6 +267,26 @@ Platí to i pro podsložky, dokud nemají vlastní seznam, a stejně pro skripty
 | `PERM UCTO @UCETNI RW` | totéž pro skupinu |
 | `PERM UCTO /D` | pravidla zruší |
 
+**Active Directory.** Počítač jde připojit do domény Windows (nebo Samba) a přihlašovat se doménovým účtem.
+V `SETTINGS` nastavte jako server DNS řadič domény (z DHCP to ve firmě bývá samo) a pak:
+
+| Příkaz | Co dělá |
+|---|---|
+| `DOMAIN JOIN firma.local` | připojí počítač, zeptá se na jeho jméno a na účet správce domény |
+| `DOMAIN` | doména, počítač a skupiny přihlášeného |
+| `DOMAIN TEST novak` | ověří účet a ukáže jeho skupiny a práva |
+| `DOMAIN ADMINS KalashOS-Admins` | členové skupiny jsou správci, vedle `Domain Admins` (`-` to zruší) |
+| `DOMAIN LEAVE` | odpojí počítač; `DOMAIN LEAVE spravce` smaže i jeho účet v doméně |
+
+Přihlásit se jde jako `novak`, `FIRMA\novak` i `jan.novak@firma.cz`. Skupiny z domény, i vnořené, platí v pravidlech:
+`PERM UCTO "@Účetní" RW`, jednotlivec se píše `NOVAK@FIRMA`. Změna skupin se projeví dalším přihlášením.
+Místní účet stejného jména má přednost a místní správce musí zůstat, je to záloha pro výpadek domény.
+
+Heslo se po síti neposílá, ověřuje ho Kerberos (jen AES) a LDAP je podepsaný a šifrovaný. Řadič se musí prokázat
+klíčem, který má jen doména, takže podvržený server nikoho nepustí. Když řadič není na síti, přihlásí se posledních
+deset lidí, kteří tu už byli, se skupinami z posledního přihlášení. Zásady skupiny (GPO), změna hesla, síťové disky
+a účty z jiných důvěryhodných domén podporované nejsou. Zkoušeno proti Samba AD 4.19.
+
 Změny souborů, přihlášení a starty se zapisují do `\SYSTEM\EVENTS.LOG` (příkaz `LOG`).
 
 ## Soubory mezi Windows/Linuxem a KalashOS
@@ -315,6 +335,8 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/ksdoc.c     dokumentace (příklady KalashScriptu spouští i test)
     kernel/sysmon.c    monitor systému
     kernel/auth.c      účty a přihlášení
+    kernel/domain.c    Active Directory: připojení, přihlášení, skupiny (DOMAIN)
+    kernel/krb.c       Kerberos 5 a LDAP se zabezpečením GSSAPI
     kernel/log.c       protokol událostí
     disk/              výchozí obsah disku C:
     data/              dokumentace, šablony a slovníky (na obrazu hned za jádrem)
