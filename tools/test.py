@@ -27,7 +27,9 @@ class VM:
                 shutil.copy(OVMF + '/OVMF_VARS_4M.fd', v)
             extra = ('-machine', 'q35', '-m', '256', '-drive', f'if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd',
                      '-drive', f'if=pflash,format=raw,file={v}', *extra)
-        self.p = subprocess.Popen(['qemu-system-x86_64' if uefi else 'qemu-system-i386', '-m', '64', *(disk or ('-drive', f'file={img},format=raw,if=ide')),
+        # zapisy staci v pameti hostitele, ten pri testech nepada; bez cekani na jeho disk je sada mnohem rychlejsi
+        disk, extra = ([x + ',cache=unsafe' if x.startswith('file=') and 'cache=' not in x else x for x in a] for a in (disk or ('-drive', f'file={img},format=raw,if=ide'), extra))
+        self.p = subprocess.Popen(['qemu-system-x86_64' if uefi else 'qemu-system-i386', '-m', '64', *disk,
                                    '-rtc', 'base=' + rtc, '-cpu', 'max', '-netdev', net, '-device', card + ',netdev=n0', '-display', 'none',
                                    '-vga', vga, '-no-reboot', *extra,
                                    '-qmp', f'unix:{sock},server,nowait'])
@@ -185,7 +187,7 @@ def run_part(part):
             if part is server:
                 pridej_web(img, tmp)
             vm = boot(img, tmp, name == 'editor', 'cirrus' if part in TEXT else 'std',
-                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00', **(presmerovani(name) if part in (server, pomucky) else {}))
+                      'localtime' if part in (internet, sit) else '2026-05-14T18:58:00', **(presmerovani(name) if part in (server, pomucky, nahravani) else {}))
             part(vm)
             vm.type('exit')
             try:
@@ -465,7 +467,9 @@ def sprava(vm):
 
 
 def prihlaseni(img, tmp):
-    name, salt, digest = mt('mcopy', '-i', img, '::/SYSTEM/USERS.CFG', '-').decode().strip().split(':')
+    name, salt, digest, role = mt('mcopy', '-i', img, '::/SYSTEM/USERS.CFG', '-').decode().strip().split(':')
+    check(role == 'S', 'prvni ucet je spravce')
+    zapis(img, tmp, '/SYSTEM/USERS.CFG', f'{name}:{salt}:{digest}\n')      # tak to ukladaly verze do 4.2
     d = hashlib.sha256((salt + 'Tajne123').encode()).digest()
     for _ in range(4096):
         d = hashlib.sha256(d + salt.encode()).digest()
@@ -489,6 +493,7 @@ def prihlaseni(img, tmp):
     vm.type('Tajne123\n')
     vm.wait('PŘIPRAVEN')
     vm.key('f12')
+    check(re.search('PAVEL +správce', vm.cmd('user')), 'ucet ze starsi verze je spravce', vm.screen())
     s = vm.cmd('log')
     check('WARN' in s and 'neúspěšné přihlášení: pavel' in s, 'prihlaseni a zaznam pokusu', s)
     vm.quit()
@@ -892,9 +897,9 @@ def sit(vm):
     vm.cmd(f'get {h}/kusy kusy.txt', '6 011')
     s = vm.cmd(f'get {h}/presun p.txt', 'Uloženo')
     check('p.txt' in s, 'GET: presmerovani')
-    check('neexistuje' in vm.cmd(f'get {h}/nic x.txt', 'Chyba'), 'GET: 404')
-    check('mnoho' in vm.cmd(f'get {h}/dokola x.txt', 'Chyba'), 'GET: smycka presmerovani')
-    check('jen 100 z 5000' in vm.cmd(f'get {h}/useknuty x.txt', 'Chyba'), 'GET: useknuty soubor se nevydava za cely')
+    check('Chyba' in vm.cmd(f'get {h}/nic x.txt', 'neexistuje'), 'GET: 404')
+    check('Chyba' in vm.cmd(f'get {h}/dokola x.txt', 'mnoho'), 'GET: smycka presmerovani')
+    check('Chyba' in vm.cmd(f'get {h}/useknuty x.txt', 'jen 100 z 5000'), 'GET: useknuty soubor se nevydava za cely')
     check('odmítl' in vm.cmd('get http://10.0.2.2:1/ x.txt', 'Chyba'), 'GET: zavreny port')
     s = vm.cmd('dir')
     check('X        TXT' not in s and 'STAHUJI' not in s, 'po chybe nezustane zadny soubor', s)
@@ -1787,6 +1792,12 @@ def pomucky(vm):
 def vypni(vm, img, cekat=1.7):
     """Tvrde vypnuti, jako kdyz se zavre okno QEMU; disk musi zustat v poradku."""
     time.sleep(cekat)                               # relace se uklada po vterine bez psani
+    def zapisy(): return sum(d['stats']['wr_operations'] + d['stats']['flush_operations'] for d in vm.qmp('query-blockstats'))
+    klid, n = time.time(), zapisy()
+    while time.time() - klid < .7:                  # na pretizenem pocitaci uklada dele; vypina se az po ulozeni
+        time.sleep(.1)
+        if zapisy() != n:
+            klid, n = time.time(), zapisy()
     vm.quit()
     r = subprocess.run(['fsck.fat', '-n', img], capture_output=True, text=True)
     check(r.returncode == 0, 'fsck.fat po tvrdem vypnuti', r.stdout)
@@ -1956,6 +1967,8 @@ def relace_ucty(vm):
         if jmeno == 'eva':
             vm.wait('současné heslo (PAVEL)')
             vm.type('Tajne123\n')
+            vm.wait('Práva účtu')
+            vm.key('ret')
         vm.wait('Nové heslo pro ' + jmeno.upper())
         vm.type('Tajne123\n')
         vm.wait('Heslo znovu')
@@ -2010,6 +2023,206 @@ def relace_ucty_po(img, tmp):
     vm.type('cls\n')
     check('1 soubor' in vm.cmd('dir \\system\\relace\\*.ses', 'soubor'), 'relace smazaneho uctu zmizela', vm.screen())
     return vm
+
+
+def dalsi_disky(tmp):
+    """Disk s oddilem FAT32 a logickym FAT16 a flashka FAT32 bez oddilu."""
+    a, b = os.path.join(tmp, 'd1.img'), os.path.join(tmp, 'd2.img')
+    subprocess.run(['truncate', '-s', '400M', a], check=True)
+    subprocess.run(['truncate', '-s', '100M', b], check=True)
+    subprocess.run(['sfdisk', '-q', a], input='label: dos\nstart=2048, size=300M, type=c\ntype=5\nsize=60M, type=6\n', text=True, check=True)
+    casti = [int(x.split('start=')[1].split(',')[0]) for x in subprocess.run(['sfdisk', '-d', a], capture_output=True, text=True, check=True).stdout.splitlines() if 'start=' in x]
+    mista = []
+    for img, lba, mb, arg in ((a, casti[0], 300, ['-F32', '-s1', '-n', 'DATA']), (a, casti[2], 60, ['-F16', '-n', 'STARY']), (b, 0, 100, ['-F32', '-s2', '-n', 'FLASHKA'])):
+        p = os.path.join(tmp, 'oddil')
+        if os.path.exists(p):
+            os.unlink(p)
+        subprocess.run(['truncate', '-s', f'{mb}M', p], check=True)
+        subprocess.run(['mkfs.fat', *arg, p], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['dd', f'if={p}', f'of={img}', 'bs=1M', f'oflag=seek_bytes', f'seek={lba * 512}', 'conv=notrunc,sparse', 'status=none'], check=True)
+        mista.append((img, lba, mb))
+    return a, b, mista
+
+
+def jednotky(vm0):
+    with tempfile.TemporaryDirectory() as tmp:
+        img = os.path.join(tmp, 'c.img')
+        subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, KERNEL, img], check=True, stdout=subprocess.DEVNULL)
+        a, b, mista = dalsi_disky(tmp)
+        velky = hashlib.sha256(b'v').digest() * 200000
+        with open(tmp + '/velky.bin', 'wb') as f:
+            f.write(velky)
+        with open(tmp + '/Dlouhe jmeno souboru.txt', 'w') as f:
+            f.write('z windows\n')
+        mt('mcopy', '-i', b, tmp + '/velky.bin', tmp + '/Dlouhe jmeno souboru.txt', '::/')
+        vm = boot(img, tmp, extra=('-drive', f'file={a},format=raw,if=ide,index=1', '-drive', f'file={b},format=raw,if=none,id=v', '-device', 'virtio-blk-pci,drive=v'))
+        try:
+            vm.key('f12')
+            s = vm.cmd('vol')
+            check(all(x in s for x in ('jednotce D je DATA', 'jednotce E je STARY', 'jednotce F je FLASHKA', 'FAT32', 'FAT16')), 'VOL: jednotky na dalsich discich', s)
+            vm.shot('40-vol')
+            check('jednotka tu není' in vm.cmd('x:'), 'neexistujici jednotka')
+            check('D:\\>' in vm.cmd('d:'), 'prepnuti na D:')
+            vm.cmd('md prace')
+            vm.cmd('cd prace')
+            vm.cmd('echo na decku > a.txt')
+            check('Výpis adresáře D:\\PRACE' in vm.cmd('dir'), 'DIR na D:', vm.screen())
+            check('D:\\>' in vm.cmd('cd \\'), 'CD \\ zustane na D:', vm.screen())
+            check('\nna decku' in vm.cmd('type \\prace\\a.txt'), 'cesta od korene plati pro aktualni jednotku', vm.screen())
+            check('C:\\>' in vm.cmd('c:') and 'D:\\PRACE>' in vm.cmd('cd d:\\prace'), 'CD mezi jednotkami')
+            check('C:\\>' in vm.cmd('c:') and 'D:\\PRACE>' in vm.cmd('d:'), 'jednotka si pamatuje slozku')
+            vm.cmd('c:')
+            vm.type('copy f:\\velky.bin d:\\\n')
+            vm.wait('1 soubor', 60)
+            vm.cmd('xcopy c:\\skripty d:\\skr', 'Zkopírováno do D:\\SKR')
+            vm.cmd('xcopy c:\\skripty e:\\skr', 'Zkopírováno do E:\\SKR')
+            check('1 soubor' in vm.cmd('move d:\\prace\\a.txt f:\\b.txt', 'soubor'), 'MOVE mezi disky')
+            check('\nz windows' in vm.cmd('type f:\\dlouhe~1.txt'), 'soubor s dlouhym jmenem')
+            vm.type('copy con s.ks\n')
+            vm.wait('Ctrl+Z')
+            vm.type('for i = 1 to 150 { write("D:\\\\F" + i + ".TXT", "cislo " + i) }\nfor i = 1 to 150 step 2 { remove("D:\\\\F" + i + ".TXT") }\nprint("hotovo", len(files("D:\\\\F*.TXT")))\n')
+            vm.key('ctrl-z')
+            t = time.time()
+            vm.type('cls\ns\n')
+            s = vm.wait('hotovo', 120)
+            check('hotovo 75' in s, f'koren FAT32 roste ({time.time() - t:.0f} s na 225 zmen)', s)
+            vm.type('edit d:\\prace\\novy.txt\n')
+            s = vm.wait('VKLÁDÁNÍ')
+            vm.type('z editoru')
+            vm.key('f2')
+            vm.wait('ULOŽENO')
+            vm.key('f10')
+            vm.wait('PŘIPRAVEN')
+            vm.type('kc\n')
+            vm.wait('Kalash Commander')
+            vm.key('f11')
+            s = vm.wait('Jednotka')
+            check('D:  DATA' in s and 'F:  FLASHKA' in s, 'Commander: vyber jednotky', s)
+            vm.shot('41-jednotka')
+            vm.keys('down', 'ret')
+            vm.wait(' D:\\ ')
+            vm.wait('F100.TXT')
+            vm.shot('42-kc')
+            vm.key('esc')
+            vm.wait('PŘIPRAVEN')
+            vm.cmd('deltree d:\\skr', 'A/N')
+            vm.type('a')
+            check('SKR' not in vm.cmd('dir d:\\', 'volných'), 'DELTREE na D:')
+            check('odepřen' not in vm.cmd('rd d:\\', 'Chyba'), 'koren smazat nejde')
+            s = vm.cmd('disks')
+            check('D: DATA' in s and 'E: STARY' in s, 'DISKS ukaze pismena', s)
+            vm.type('exit\n')
+            check(vm.p.wait(timeout=15) == 0, 'jednotky: vypnuti')
+        finally:
+            if vm.p.poll() is None:
+                vm.shot('chyba-jednotky')
+                vm.p.kill()
+                vm.p.wait()
+        for i, (f, lba, mb) in enumerate(mista):
+            p = os.path.join(tmp, 'zpet')
+            subprocess.run(['dd', f'if={f}', f'of={p}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={lba * 512}', f'count={mb << 20}', 'status=none'], check=True)
+            r = subprocess.run(['fsck.fat', '-n', '-v', p], capture_output=True, text=True)
+            check(r.returncode == 0 and 'wrong' not in r.stdout, f'fsck.fat jednotky {"DEF"[i]}: bez chyb', r.stdout + r.stderr)
+        at = f'{a}@@{mista[0][1] * 512}'
+        check(mt('mcopy', '-i', at, '::/VELKY.BIN', '-') == velky, 'velky soubor se zkopiroval presne')
+        check(mt('mcopy', '-i', at, '::/PRACE/NOVY.TXT', '-') == b'z editoru', 'soubor z editoru je na D:')
+        check(mt('mcopy', '-i', at, '::/F100.TXT', '-') == b'cislo 100', 'soubory ze skriptu')
+        check(b'na decku' in mt('mcopy', '-i', b, '::/B.TXT', '-'), 'presunuty soubor je na F:')
+
+
+def prava(vm):
+    vm.key('f12')
+    for jmeno in ('pavel', 'eva'):
+        vm.type(f'user add {jmeno}\n')
+        if jmeno == 'eva':
+            vm.wait('současné heslo (PAVEL)')
+            vm.type('Tajne123\n')
+            vm.wait('Práva účtu')
+            vm.shot('43-role')
+            vm.key('ret')
+        vm.wait('Nové heslo pro ' + jmeno.upper())
+        vm.type(jmeno + '123\n' if jmeno == 'eva' else 'Tajne123\n')
+        vm.wait('Heslo znovu')
+        vm.type(jmeno + '123\n' if jmeno == 'eva' else 'Tajne123\n')
+        vm.wait('Účet vytvořen')
+        vm.type('cls\n')
+    s = vm.cmd('user')
+    check(re.search('PAVEL +správce', s) and re.search('EVA +uživatel', s), 'USER ukaze prava', s)
+    vm.type('user admin pavel /n\n')
+    vm.wait('jediný správce')
+    for c in ('md ucto', 'md ucto\\sklad', 'echo tajne > ucto\\a.txt', 'md cteni', 'echo verejne > cteni\\b.txt', 'md spolu', 'echo web > spolu\\w.txt',
+              'perm ucto pavel rw', 'perm cteni * r', 'perm cteni eva r', 'perm spolu @ucetni rw', 'perm spolu eva rw'):
+        vm.cmd(c)
+    s = vm.cmd('perm')
+    check('C:\\UCTO' in s and 'PAVEL' in s and '@UCETNI' in s and 'jen čtení' in s, 'PERM vypise pravidla', s)
+    vm.shot('44-perm')
+    check('změnit to nejde' in vm.cmd('perm \\system eva rw'), '\\SYSTEM je vzdy jen pro spravce')
+    vm.type('lock\n')
+    vm.wait('Stanice je uzamčena')
+    vm.keys('up', *['backspace'] * 6)
+    vm.type('eva\neva123\n')
+    vm.wait('PŘIPRAVEN')
+    vm.wait('EVA  C:')
+    ne = 'nemáte oprávnění'
+    for c in ('type \\system\\users.cfg', 'dir \\system', 'type ucto\\a.txt', 'dir ucto', 'echo x > ucto\\x.txt', 'echo x > cteni\\x.txt', 'del cteni\\b.txt',
+              'ren cteni jinam', 'ren cteni\\b.txt c.txt', 'move cteni\\b.txt spolu', 'copy ucto\\a.txt spolu', 'echo zle >> autoexec.bat', 'del autoexec.bat',
+              'rd cteni /s', 'attrib +r cteni\\b.txt', 'xcopy ucto spolu\\u', 'get http://10.0.2.2:1/ cteni\\g.txt'):
+        vm.type('cls\n')
+        vm.wait('PŘIPRAVEN')
+        vm.type(c + '\n')
+        if c.startswith('rd'):
+            vm.wait('A/N')
+            vm.type('a')
+        vm.wait(ne)
+        vm.wait('PŘIPRAVEN')
+    check(True, 'uzivatel nesmi do cizich slozek, k systemu ani menit AUTOEXEC.BAT')
+    check('\nverejne' in vm.cmd('type cteni\\b.txt') and '\nweb' in vm.cmd('type spolu\\w.txt'), 'uzivatel smi, co mu pravidla dovoli', vm.screen())
+    vm.cmd('echo jde to > spolu\\eva.txt')
+    check('\njde to' in vm.cmd('type spolu\\eva.txt'), '... i zapis')
+    vm.type('copy con spolu\\s.ks\n')
+    vm.wait('Ctrl+Z')
+    vm.type('try { print(read("\\\\SYSTEM\\\\USERS.CFG")) } catch e { print("A", e) }\ntry { write("\\\\UCTO\\\\A.TXT", "x") } catch e { print("B", e) }\nprint("C", exists("\\\\UCTO\\\\A.TXT"))\n')
+    vm.key('ctrl-z')
+    s = vm.cmd('spolu\\s', '\nC 0')
+    check(s.count(ne) == 2, 'ani skript prava neobejde', s)
+    for c in ('settings', 'user del pavel', 'install', 'date 01.01.2030', 'log /c', 'perm ucto eva rw', 'passwd pavel'):
+        vm.type('cls\n' + c + '\n')
+        vm.wait('Povolení správce')
+        vm.key('esc')
+        vm.wait('smí jen správce.')
+        vm.wait('PŘIPRAVEN')
+    check(True, 'prikazy spravce uzivatel nepusti')
+    vm.type('settings\n')
+    vm.wait('Povolení správce')
+    vm.type('eva\neva123\n')
+    vm.wait('není správce')
+    vm.key('ret')
+    vm.type('cls\nsettings\n')
+    vm.wait('Povolení správce')
+    vm.type('pavel\nTajne123\n')
+    vm.wait('Nastavení systému')
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+    check(ne in vm.cmd('type \\system\\users.cfg'), 'povoleni spravce plati jen pro jeden prikaz', vm.screen())
+    vm.type('kc\n')
+    vm.wait('Kalash Commander')
+    vm.type('u')
+    vm.key('ret')
+    vm.wait(ne)
+    vm.keys('ret', 'esc')
+    vm.wait('PŘIPRAVEN')
+    vm.type('passwd\n')
+    vm.wait('současné heslo (EVA)')
+    vm.keys('esc')
+    vm.type('cls\nlock\n')
+    vm.wait('Stanice je uzamčena')
+    vm.keys('up', *['backspace'] * 6)
+    vm.type('pavel\nTajne123\n')
+    vm.wait('PAVEL  C:')
+    s = vm.cmd('log')
+    check('správce PAVEL povolil: SETTINGS' in s, 'povoleni je v protokolu', s)
+    vm.cmd('perm ucto /d')
+    check('UCTO' not in vm.cmd('perm'), 'zruseni pravidla')
 
 
 def volny_port():
@@ -2157,6 +2370,200 @@ def server(vm):
     except (OSError, http.client.HTTPException):
         ok = True
     check(ok, 'zastaveny server neodpovida')
+
+
+def nahraj(url, data, heslo='Tajne123', prepsat=False, cast='nahravani'):
+    c = http.client.HTTPConnection('127.0.0.1', PORT[cast], timeout=30)
+    try:
+        c.request('PUT', url, data, {'X-Heslo': heslo, **({'X-Prepsat': '1'} if prepsat else {})})
+        r = c.getresponse()
+        return r.status, r.read().decode()
+    finally:
+        c.close()
+
+
+def nahravani(vm):
+    ja = 'nahravani'
+    vm.key('f12')
+    vm.cmd('md \\web\\pod')
+    vm.cmd('serve \\web')
+    check(nahraj('/a.txt', b'x')[0] == 405 and b'type=file' not in ziskej('/pod/', cast=ja)[1] and ziskej('/__kalash/nahrat', cast=ja)[0] == 404, 'bez hesla se nahravat neda')
+    vm.type('cls\nserve \\web /u\n')
+    vm.wait('které bude prohlížeč chtít')
+    vm.type('Tajne123\n')
+    vm.wait('Server běží')
+    for u, slozka in (('/__kalash/nahrat', "'/'"), ('/pod/', "'/pod/'")):
+        t = ziskej(u, cast=ja)[1].decode()
+        check('type=file' in t and 'Nahrát' in t and '########' not in t and slozka in t.replace('POD', 'pod'), 'formular na ' + u, t)
+        with tempfile.NamedTemporaryFile('w', suffix='.js') as f:
+            f.write(t.split('<script>')[1].split('</script>')[0])
+            f.flush()
+            if shutil.which('node'):
+                r = subprocess.run(['node', '--check', f.name], capture_output=True, text=True)
+                check(r.returncode == 0, 'skript formulare se prelozi', r.stderr)
+    r = nahraj('/pod/M%C5%AFj%20soubor.txt', 'Příliš žluťoučký'.encode())
+    check(r == (201, 'C:\\WEB\\POD\\MŮJSOUBO.TXT'), 'nahrani malého souboru', r)
+    check(ziskej('/pod/m%C5%AFjsoubo.txt', cast=ja)[1].decode() == 'Příliš žluťoučký', '... a zase stazeni')
+    t0 = time.time()
+    r = nahraj('/velky.png', VELKY)
+    check(r[0] == 201, f'nahrani 1,28 MB ({1280 / (time.time() - t0):.0f} KB/s)', r)
+    check(ziskej('/velky.png', cast=ja)[1] == VELKY, 'velky soubor dorazil presne')
+    check(nahraj('/prazdny.txt', b'')[0] == 201 and ziskej('/prazdny.txt', cast=ja)[1] == b'', 'prazdny soubor')
+    r = nahraj('/velky.png', b'jiny')
+    check(r[0] == 409 and 'existuje' in r[1], 'existujici soubor se bez zeptani neprepise', r)
+    check(nahraj('/velky.png', b'jiny', prepsat=True)[0] == 201 and ziskej('/velky.png', cast=ja)[1] == b'jiny', 'prepsani')
+    r = [nahraj(u, b'x', prepsat=True)[0] for u in ('/pod', '/', '/../x.txt', '/neni/x.txt', '/a%5cb.txt')]
+    check(r == [403, 403, 403, 403, 400], 'kam nahrat nejde', r)
+    with socket.create_connection(('127.0.0.1', PORT[ja])) as k:            # preruseny prenos
+        k.sendall(b'PUT /pul.bin HTTP/1.1\r\nX-Heslo: Tajne123\r\nContent-Length: 500000\r\n\r\n' + b'x' * 200000)
+        time.sleep(1)
+        check(nahraj('/druhy.txt', b'x')[0] == 503, 'jedno nahravani naraz')
+        k.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b'\1\0\0\0\0\0\0\0')
+    time.sleep(1)
+    s = vm.cmd('dir \\web', 'volných')
+    check('PUL' not in s and 'NAHRAVA' not in s, 'po prerusenem prenosu nic nezbude', s)
+    with socket.create_connection(('127.0.0.1', PORT[ja]), timeout=10) as k:   # curl u velkych souboru ceka na 100 Continue
+        k.sendall(b'PUT /cont.txt HTTP/1.1\r\nx-heslo: Tajne123\r\nExpect: 100-continue\r\ncontent-length: 4\r\n\r\n')
+        check(b'100 Continue' in k.recv(100), '100 Continue')
+        k.sendall(b'ahoj')
+        check(b'201' in k.recv(1000), '... a pak telo')
+    with socket.create_connection(('127.0.0.1', PORT[ja]), timeout=10) as k:
+        k.sendall(b'PUT /moc.bin HTTP/1.1\r\nX-Heslo: Tajne123\r\nContent-Length: 150000000\r\n\r\n')
+        check(b'507' in k.recv(1000), 'na soubor vetsi nez disk server nezacne cekat')
+    vm.type('cls\nserve \\ /u\n')
+    vm.wait('které bude prohlížeč chtít')
+    vm.type('Tajne123\n')
+    vm.wait('Server běží')
+    r = [nahraj(u, b'zle', prepsat=True)[0] for u in ('/system/users.cfg', '/SYSTEM/x.txt', '/autoexec.bat', '/efi/x.efi', '/ok.txt')]
+    check(r == [403] * 4 + [201], 'k systemu se nahrat neda', r)
+    r = [nahraj('/zle.txt', VELKY if i == 1 else b'x', 'spatne')[0] for i in range(5)] + [nahraj('/zle.txt', b'x')[0]]
+    check(r == [403] * 5 + [429], 'po peti spatnych heslech server chvili nenahrava', r)
+    s = vm.cmd('log')
+    check('nahráno C:\\OK.TXT z 10.0.2.2' in s and 'špatné heslo pro nahrání' in s, 'nahravani je v protokolu', s)
+    vm.cmd('serve /stop')
+    vm.type('settings\n')                             # heslo natrvalo
+    vm.wait('Nastavení systému')
+    vm.key('esc')
+    vm.wait('PŘIPRAVEN')
+
+
+def balicek(tmp, vystup, verze, klic, kernel=None, boot=None):
+    subprocess.run(['sh', HERE + '/mkupd.sh', boot or BOOT, kernel or KERNEL, os.path.dirname(KERNEL) + '/data.pak', os.path.join(tmp, vystup)], check=True,
+                   stdout=subprocess.DEVNULL, cwd=HERE + '/..', env={**os.environ, 'KALASH_KEY': klic, 'KALASH_VER': verze})
+
+
+def aktualizace(vm0):
+    """Podstrcene balicky neprojdou, spravny vymeni jen system; kdyz disk selze, vrati se puvodni."""
+    vm = None
+    with tempfile.TemporaryDirectory() as tmp:
+        klice = [os.path.join(tmp, 'k1'), os.path.join(tmp, 'k2')]
+        for k in klice:
+            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', k], check=True)
+        nas = bytes(int(x, 16) for x in re.findall('0x(..),', open(HERE + '/../kernel/updkey.inc').read()))
+        muj = subprocess.run(['openssl', 'ec', '-in', klice[0], '-pubout', '-outform', 'DER'], check=True, capture_output=True).stdout[-65:]
+        j = open(KERNEL, 'rb').read()
+        check(j.count(nas) == 1, 'verejny klic je v jadre')
+        j = j.replace(nas, muj)                         # soukromy klic k vydavani testy nemaji, proto si daji do jadra svuj
+        ver = re.search('OS_VER *"(.*)"', open(HERE + '/../kernel/kernel.h').read())[1].encode()
+        novy, kolik = re.subn(rb'(?<=[ /\0])' + re.escape(ver) + rb'(?=[\0 <\r])', b'9.9', j)
+        check(2 < kolik < 20 and len(novy) == len(j), 'jadro s vyssi verzi', kolik)
+        for n, d in (('stare.bin', j), ('nove.bin', novy)):
+            with open(os.path.join(tmp, n), 'wb') as f:
+                f.write(d)
+        stare, nove = os.path.join(tmp, 'stare.bin'), os.path.join(tmp, 'nove.bin')
+        for n in ('data.pak', 'mbr.bin', 'bootx64.efi'):
+            shutil.copy(os.path.join(os.path.dirname(KERNEL), n), tmp)
+        balicek(tmp, 'dobry.upd', '9.9', klice[0], nove)
+        balicek(tmp, 'cizi.upd', '9.9', klice[1], nove)
+        balicek(tmp, 'starsi.upd', '3.12', klice[0], stare)
+        balicek(tmp, 'stejny.upd', ver.decode(), klice[0], stare)
+        d = open(tmp + '/dobry.upd', 'rb').read()
+        for n, x in (('zmeneny', d[:200000] + bytes([d[200000] ^ 1]) + d[200001:]), ('verze', d[:8] + b'9.8' + d[11:]), ('kratky', d[:-3000]), ('nic', b'<html>404</html>' * 99),
+                     ('nulovy', d[:-80] + bytes(80)), ('nesmysl', d[:-80] + b'\x08\x30\x06\x02\x01\0\x02\x01\0' + bytes(71)), ('moc', d + bytes(900000))):
+            with open(f'{tmp}/{n}.upd', 'wb') as f:
+                f.write(x)
+
+        class H(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *a):
+                super().__init__(*a, directory=tmp)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        adr = f'http://10.0.2.2:{srv.server_port}/'
+        img, usb = os.path.join(tmp, 'c.img'), os.path.join(tmp, 'usb.img')
+        subprocess.run(['sh', HERE + '/mkimg.sh', BOOT, stare, img], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['sh', HERE + '/mkusb.sh', BOOT, tmp + '/mbr.bin', stare, usb], check=True, stdout=subprocess.DEVNULL)
+        with open(usb, 'r+b') as f:                     # z instalacniho media udelat nainstalovany disk
+            f.seek(2048 * 512 + 500)
+            f.write(b'\0')
+        mt('mcopy', '-i', usb + '@@1M', tmp + '/dobry.upd', '::/')
+        try:
+            vm = boot(img, tmp)
+            vm.key('f12')
+            for n, ceka in (('cizi', 'nemá platný podpis'), ('zmeneny', 'nemá platný podpis'), ('verze', 'nemá platný podpis'), ('nulovy', 'nemá platný podpis'), ('nesmysl', 'nemá platný podpis'),
+                            ('kratky', 'je poškozený'), ('nic', 'To není balíček'), ('moc', 'moc velký'), ('starsi', 'je starší (3.12)'), ('stejny', 'Máte nejnovější'), ('neni', 'chybu 404')):
+                s = vm.cmd(f'update {adr}{n}.upd', ceka)
+                check('Aktualizovat' not in s, f'UPDATE: {n} se nenainstaluje', s)
+            vm.cmd('echo moje > moje.txt')
+            vm.type(f'cls\nupdate {adr}dobry.upd\n')
+            vm.wait('Je tu verze 9.9')
+            vm.shot('45-update')
+            vm.key('esc')
+            vm.wait('Nic se nezměnilo')
+            vm.type(f'cls\nupdate {adr}dobry.upd\n')
+            vm.wait('Je tu verze 9.9')
+            vm.key('ret')
+            check(vm.p.wait(timeout=60) == 0, 'po aktualizaci restart')
+            vm = boot(img, tmp)
+            vm.key('f12')
+            check('verze 9.9' in vm.cmd('ver'), 'nabehla nova verze', vm.screen())
+            check('\nmoje' in vm.cmd('type moje.txt'), 'soubory zustaly')
+            check('Máte nejnovější' in vm.cmd(f'update {adr}dobry.upd', 'nejnovější'), 'podruhe uz neni co delat')
+            s = vm.cmd('log')
+            check(f'aktualizace z verze {ver.decode()} na 9.9' in s, 'aktualizace je v protokolu', s)
+            vm.type('exit\n')
+            check(vm.p.wait(timeout=15) == 0, 'vypnuti')
+            r = subprocess.run(['fsck.fat', '-n', img], capture_output=True, text=True)
+            check(r.returncode == 0, 'aktualizace: fsck.fat bez chyb', r.stdout + r.stderr)
+
+            # nainstalovany disk s oddilem; prvni zapis do pulky jadra selze
+            sektor = 2048 + 8 + 300
+            for chyby, ceka in (([True] * 2, 'Vrátila se původní verze'), ([False], 'zazálohujte')):      # disk se vzpamatuje / nevzpamatuje
+                vm = boot(usb, tmp, disk=('-blockdev', json.dumps({'driver': 'raw', 'node-name': 'd', 'file': {'driver': 'blkdebug', 'image': {'driver': 'file', 'filename': usb},
+                          'inject-error': [{'event': 'pwritev', 'iotype': 'write', 'errno': 5, 'sector': sektor, 'once': x} for x in chyby]}}), '-device', 'ide-hd,drive=d,werror=report'))
+                vm.key('f12')
+                vm.type('update dobry.upd\n')
+                vm.wait('Je tu verze 9.9')
+                vm.key('ret')
+                s = vm.wait('se nepodařilo zapsat', 60)
+                check(ceka in s, 'vadny disk: ' + ceka, s)
+                vm.key('ret')
+                vm.wait('PŘIPRAVEN')
+                check('DOBRY' in vm.cmd('dir dobry.upd', 'volných'), '... a system bezi dal i po chybe disku')
+                vm.p.kill()
+                vm.p.wait()
+                vm = boot(usb, tmp)
+                vm.key('f12')
+                check(f'verze {ver.decode()}' in vm.cmd('ver'), 'puvodni verze po nepovedenem zapisu nastartuje', vm.screen())
+                if chyby[0]:
+                    vm.p.kill()
+                    vm.p.wait()
+            vm.type('update dobry.upd\n')
+            vm.wait('Je tu verze 9.9')
+            vm.key('ret')
+            check(vm.p.wait(timeout=60) == 0, 'disk s oddilem: aktualizace ze souboru')
+            vm = boot(usb, tmp)
+            vm.key('f12')
+            check('verze 9.9' in vm.cmd('ver'), 'disk s oddilem: nabehla nova verze', vm.screen())
+        finally:
+            srv.shutdown()
+            if vm and vm.p.poll() is None:
+                vm.shot('chyba-aktualizace')
+                vm.p.kill()
+                vm.p.wait()
 
 
 def nastaveni(vm):
@@ -2603,7 +3010,7 @@ def uefi3(vm):
 
 
 PARTS = [nastaveni, sprava, instalace, instalace2, instalace3, editor, soubory, adresare, commander, skripty, textovy_rezim, grafika, priklady, priklady2, navod, navod_text,
-         jazyk2, ukazky, sit, karty, karty2, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
+         jazyk2, ukazky, sit, karty, karty2, jednotky, prava, nahravani, aktualizace, internet, terminal, terminal_text, menu, menu_text, zalozky, zalozky_text, autorun, autorun_text, inteligence, pomucky,
          relace, relace_text, relace_ucty,
          server, cd, cd2, uefi, uefi2, uefi3, cd_uefi, cd_uefi2]
 TEXT = [textovy_rezim, navod_text, terminal_text, menu_text, zalozky_text, autorun_text, relace_text]

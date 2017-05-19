@@ -132,7 +132,13 @@ int vsnprintf(char *out, size_t size, const char *fmt, va_list ap)
 
         char tmp[12], *s = tmp;
         int len;
-        if (*fmt == 'c') { tmp[0] = va_arg(ap, int); len = 1; }
+        if (*fmt == 'p' && fmt[1] == 'P') {         /* %pP: cesta i s pismenem jednotky */
+            fmt++;
+            s = va_arg(ap, char *);
+            if (s[0] && s[1] && s[2] == ':') s++; else { EMIT('C'); EMIT(':'); }
+            len = strlen(s);
+            if (len == 2 && s[1] == ':') { tmp[0] = s[0]; tmp[1] = ':'; tmp[2] = '\\'; s = tmp; len = 3; }
+        } else if (*fmt == 'c') { tmp[0] = va_arg(ap, int); len = 1; }
         else if (*fmt == 's') {
             s = va_arg(ap, char *);
             for (len = 0; s[len] && (prec < 0 || len < prec); len++) { }

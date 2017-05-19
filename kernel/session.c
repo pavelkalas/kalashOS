@@ -6,7 +6,7 @@
 #include "kernel.h"
 
 #define DIR   "\\SYSTEM\\RELACE"
-#define MAGIC "KSES-01"                             /* zvysit pri kazde zmene formatu */
+#define MAGIC "KSES-02"                             /* zvysit pri kazde zmene formatu */
 #define MAXAPP 8
 
 typedef struct {
@@ -21,7 +21,7 @@ static u8   buf[8 * 1024 * 1024];
 static char apps[MAXAPP + 1], want[MAXAPP + 1];     /* programy nad sebou: K, E, M, S; want = co jeste spustit */
 static bool on, resuming, avail, rotated;
 static Head prev;                                   /* nabizena relace */
-static char prev_path[PATHMAX], owner[13], lost[600];
+static char prev_path[PATHMAX], owner[NAMELEN], lost[600];
 static int  hold;
 static u32  seen, last_sum;                         /* klavesy a obsah pri poslednim ulozeni */
 
@@ -65,8 +65,10 @@ static bool peek(const char *ext)
 {
     Ent e;
     file_of(auth_user, ext, prev_path);
+    const Cred *o = sys_on();
     avail = fs_stat(prev_path, &e) == E_OK && !(e.attr & A_DIR) && fs_read(&e, 0, &prev, sizeof prev) == sizeof prev
             && !memcmp(prev.magic, MAGIC, sizeof prev.magic) && e.size == prev.len + sizeof prev && prev.len <= sizeof buf - sizeof prev;
+    sys_off(o);
     prev.apps[MAXAPP] = 0;
     return avail;
 }
@@ -122,6 +124,7 @@ static void save(void)
     strlcpy(h.apps, apps, sizeof h.apps);
     memcpy(buf, &h, sizeof h);
     file_of(owner, "SES", path);
+    const Cred *o = sys_on();
     if (!rotated) {
         if (avail && !strcmp(prev_path, path)) {    /* nabizenou relaci jeste nechat */
             file_of(owner, "OLD", prev_path);
@@ -135,6 +138,7 @@ static void save(void)
         fs_mkdir("\\SYSTEM");
         if (fs_mkdir(DIR) == E_OK) r = fs_write(path, buf, sizeof h + s.n);
     }
+    sys_off(o);
     if (!r) last_sum = h.sum;                       /* plny disk nevadi, zkusi se to priste */
 }
 
@@ -177,8 +181,10 @@ bool session_load(void)
     Ent e;
     if (!session_available()) { ui_msg("Obnovení relace", "Není co obnovit. Relace se ukládá sama a nabídne se po příštím startu.", false); return false; }
     ui_status("OBNOVUJI", 0x4F);
+    const Cred *o = sys_on();
     int r = fs_stat(prev_path, &e);
     if (!r) r = fs_read(&e, 0, buf, sizeof buf);
+    sys_off(o);
     Head *h = (Head *)buf;
     avail = false;
     if (r < (int)sizeof *h || memcmp(h->magic, MAGIC, sizeof h->magic) || h->len != r - sizeof *h || sum_of(buf + sizeof *h, h->len) != h->sum) {
@@ -210,6 +216,6 @@ void session_next(void)
     if (a == 'K') kc_run();
     else if (a == 'E') edit_run(NULL, false);
     else if (a == 'M') sysmon_run();
-    else if (a == 'S') settings_run();
+    else if (a == 'S' && cred.admin) settings_run();
     resuming = false;
 }

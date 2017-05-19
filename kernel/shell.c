@@ -5,7 +5,7 @@
 #define MAXF 2048
 #define CAPMAX (2 * 1024 * 1024)
 
-typedef struct { int argc; char *argv[MAXARG]; const char *raw; char sw[16]; } Args;
+typedef struct { int argc; char *argv[MAXARG]; const char *raw; char sw[16], pool[LINE + 40]; int used; } Args;
 typedef struct { const char *name, *alias, *usage, *desc; void (*fn)(Args *); } Cmd;
 
 static Ent  files[MAXF];
@@ -97,7 +97,9 @@ static void c_dir(Args *a)
     int n = fs_list(abs, pat[0] ? pat : NULL, files, MAXF);
     if (n < 0) { fail(n, arg); return; }
     if (sw(a, 'P')) term_paging(true);
-    if (!sw(a, 'B')) kprintf(" Svazek v jednotce C je %s\n Výpis adresáře C:%s\n\n", fs_label, abs);
+    VolInfo v = { 0 };
+    fs_volume(fs_drive(abs), &v);
+    if (!sw(a, 'B')) kprintf(" Svazek v jednotce %c je %s\n Výpis adresáře %pP\n\n", v.letter, v.label[0] ? v.label : "bez jmenovky", abs);
     int nf = 0, nd = 0, col = 0;
     u32 total = 0;
     for (int i = 0; i < n && !kbd_break; i++) {
@@ -124,15 +126,15 @@ static void c_dir(Args *a)
     if (col % (term_cols / 16)) kprintf("\n");
     if (sw(a, 'B')) return;
     if (!n) kerr("Soubor nenalezen\n");
-    kprintf("%9d soubor(ů) %15s bajtů\n%9d adresář(ů) %14s bajtů volných\n", nf, fmt_num(total, num),
-            nd, fmt_num(fs_free(), num2));
+    const char *unit = fs_size(fs_free_kb(abs), num2);
+    kprintf("%9d soubor(ů) %15s bajtů\n%9d adresář(ů) %14s %s volných\n", nf, fmt_num(total, num), nd, num2, unit);
 }
 
 static void c_cd(Args *a)
 {
     char abs[PATHMAX];
     Ent e;
-    if (a->argc < 2) { kprintf("C:%s\n", fs_cwd); return; }
+    if (a->argc < 2) { kprintf("%pP\n", fs_cwd); return; }
     int r = fs_abspath(a->argv[1], abs);
     if (!r) r = fs_stat(abs, &e);
     if (!r && !(e.attr & A_DIR)) r = E_NOTDIR;
@@ -327,7 +329,7 @@ static void c_xcopy(Args *a)
     if (!need(a, 3)) return;
     int r = fs_abspath(a->argv[1], abs);
     if (!r) r = fs_abspath(a->argv[2], dst);
-    if (!r && abs[1] && fs_stat(dst, &e) == E_OK && (e.attr & A_DIR)) {     /* do existujiciho adresare */
+    if (!r && !fs_is_root(abs) && fs_stat(dst, &e) == E_OK && (e.attr & A_DIR)) {     /* do existujiciho adresare */
         const char *s = abs + strlen(abs);
         while (s[-1] != '\\') s--;
         char t[PATHMAX];
@@ -335,7 +337,7 @@ static void c_xcopy(Args *a)
         strlcpy(dst, t, sizeof dst);
     }
     if (!r) r = fs_copytree(abs, dst);
-    if (r) fail(r, a->argv[1]); else kprintf("Zkopírováno do C:%s\n", dst);
+    if (r) fail(r, a->argv[1]); else kprintf("Zkopírováno do %pP\n", dst);
 }
 
 static void c_ren(Args *a)
@@ -389,7 +391,7 @@ static void c_attrib(Args *a)
         u8 t = files[i].attr;
         path_join(p, dir, files[i].name);
         if (set | clr) { int r = fs_setattr(p, set, clr); if (r) fail(r, p); }
-        else kprintf("  %c%c%c%c   C:%s\n", t & A_ARC ? 'A' : ' ', t & A_SYS ? 'S' : ' ', t & A_HID ? 'H' : ' ',
+        else kprintf("  %c%c%c%c   %pP\n", t & A_ARC ? 'A' : ' ', t & A_SYS ? 'S' : ' ', t & A_HID ? 'H' : ' ',
                      t & A_RO ? 'R' : ' ', p);
     }
 }
@@ -430,7 +432,7 @@ static void c_tree(Args *a)
     int r = fs_abspath(a->argc > 1 ? a->argv[1] : ".", abs);
     if (!r) r = fs_opendir(abs, &d);
     if (r) { fail(r, a->argc > 1 ? a->argv[1] : NULL); return; }
-    kprintf("C:%s\n", abs);
+    kprintf("%pP\n", abs);
     tree(abs, prefix, 0, sw(a, 'F'));
 }
 
@@ -444,7 +446,7 @@ static void c_find(Args *a)
         path_join(p, dir, files[i].name);
         int size = load(p, iobuf, CAPMAX), ln = 1;
         if (size < 0) { fail(size, p); continue; }
-        kprintf("---------- C:%s\n", p);
+        kprintf("---------- %pP\n", p);
         for (int s = 0; s < size && !kbd_break; ln++) {
             int e = s;
             bool hit = false;
@@ -550,10 +552,17 @@ static void c_ver(Args *a) { (void)a; kprintf("\n%s, verze %s\n\n", OS_NAME, OS_
 
 static void c_vol(Args *a)
 {
+    char n1[16], n2[16], root[4];
+    VolInfo v;
     (void)a;
-    char n1[16], n2[16];
-    kprintf(" Svazek v jednotce C je %s\n Disk:    %s (%s)\n Systém:  FAT16\n", fs_label, sys_disk ? sys_disk->model : "žádný", sys_disk ? sys_disk->bus : "-");
-    kprintf(" Celkem:  %14s bajtů\n Volno:   %14s bajtů\n", fmt_num(fs_total(), n1), fmt_num(fs_free(), n2));
+    for (int i = 0; fs_volume(i, &v) && !kbd_break; i++) {
+        if (!v.letter) continue;
+        snprintf(root, sizeof root, i ? "\\%c:" : "\\", v.letter);
+        const char *u1 = fs_size(v.total, n1), *u2 = fs_size(fs_free_kb(root), n2);
+        kprintf("%s Svazek v jednotce %c je %s\n Disk:    %s (%s)\n Systém:  %s\n", i ? "\n" : "", v.letter, v.label[0] ? v.label : "bez jmenovky",
+                v.d->model, v.d->bus, v.f32 ? "FAT32" : "FAT16");
+        kprintf(" Celkem:  %14s %s\n Volno:   %14s %s\n", n1, u1, n2, u2);
+    }
 }
 
 static void c_disks(Args *a) { (void)a; install_list(); }
@@ -728,11 +737,26 @@ static void c_user(Args *a)
     if (a->argc == 1) auth_list();
     else if (a->argc == 3 && !stricmp(a->argv[1], "ADD")) told(auth_add(a->argv[2]), "Účet vytvořen. Při startu se bude vyžadovat přihlášení.");
     else if (a->argc == 3 && !stricmp(a->argv[1], "DEL")) told(auth_del(a->argv[2]), "Účet smazán.");
-    else kerr("Použití: USER | USER ADD jméno | USER DEL jméno\n");
+    else if (a->argc == 3 && !stricmp(a->argv[1], "ADMIN")) told(auth_role(a->argv[2], !sw(a, 'N')), sw(a, 'N') ? "Účet je teď běžný uživatel." : "Účet je teď správce.");
+    else kerr("Použití: USER | USER ADD jméno | USER DEL jméno | USER ADMIN jméno [/N]\n");
+}
+
+static void c_perm(Args *a)
+{
+    char abs[PATHMAX];
+    Ent e;
+    if (a->argc < 2) { perm_list(NULL); return; }
+    int r = fs_abspath(a->argv[1], abs);
+    if (!r && !sw(a, 'D')) r = fs_stat(abs, &e);
+    if (r && r != E_ACCESS) { fail(r, a->argv[1]); return; }
+    if (a->argc == 2 && !sw(a, 'D')) { perm_list(abs); return; }
+    if (!sw(a, 'D') && a->argc != 4) { kerr("Použití: PERM složka kdo R|RW|NIC   PERM složka [kdo] /D\n"); return; }
+    told(perm_set(abs, a->argc > 2 ? a->argv[2] : NULL, sw(a, 'D') ? NULL : a->argv[3]), "Práva uložena.");
 }
 
 static void c_passwd(Args *a) { told(auth_passwd(a->argc > 1 ? a->argv[1] : auth_user), "Heslo změněno."); }
 static void c_settings(Args *a) { (void)a; settings_run(); }
+static void c_update(Args *a) { update_run(a->argc > 1 ? a->argv[1] : NULL); }
 static void c_dmesg(Args *a) { (void)a; klog_print(); }
 
 static void c_serve(Args *a)
@@ -746,7 +770,16 @@ static void c_serve(Args *a)
         const char *p = a->argc > 2 ? a->argv[2] : "";
         int port = a->argc > 2 ? parse_int(&p) : cfg.web_port;
         if (*p) port = 0;
-        const char *e = web_start(a->argv[1], port, !sw(a, 'N'), cfg.web_list);
+        char secret[PATHMAX];
+        strlcpy(secret, cfg.web_pass, sizeof secret);
+        if (sw(a, 'U')) {
+            char pw[33] = "";
+            if (!ui_password("Nahrávání z prohlížeče", "Heslo, které bude prohlížeč chtít:", pw, sizeof pw)) return;
+            if ((int)strlen(pw) < cfg.min_pass) { kerr("Heslo musí mít aspoň %d znaků.\n", cfg.min_pass); return; }
+            auth_secret(pw, secret);
+            memset(pw, 0, sizeof pw);
+        }
+        const char *e = web_start(a->argv[1], port, !sw(a, 'N'), cfg.web_list, secret);
         if (e) { kerr("%s\n", e); return; }
         kprintf("Server běží na pozadí, zastaví ho SERVE /STOP.\n");
     }
@@ -846,7 +879,7 @@ const Cmd cmds[] = {
     { "ABOUT", "", "ABOUT", "O systému", c_about },
     { "ATTRIB", "", "ATTRIB [+R|-R|+H|-H|+S|-S|+A|-A] [soubor]", "Atributy souborů", c_attrib },
     { "CALL", "", "CALL davka[.BAT] [parametry]", "Spustí dávkový soubor", c_call },
-    { "CD", "CHDIR", "CD [adresář]    CD ..    CD \\", "Změna adresáře", c_cd },
+    { "CD", "CHDIR", "CD [adresář]    CD ..    CD \\    D: přepne na jinou jednotku", "Změna adresáře", c_cd },
     { "CLS", "", "CLS", "Smaže obrazovku", c_cls },
     { "COLOR", "", "COLOR [PT]   P = pozadí, T = text (0-F), např. COLOR 1F", "Barvy terminálu", c_color },
     { "COPY", "", "COPY zdroj [cíl] [/Y]    COPY CON soubor (psaní z klávesnice)", "Kopíruje soubory", c_copy },
@@ -875,22 +908,24 @@ const Cmd cmds[] = {
     { "NSLOOKUP", "", "NSLOOKUP server", "Zjistí adresu serveru", c_nslookup },
     { "PASSWD", "", "PASSWD [jméno]", "Změna hesla", c_passwd },
     { "PAUSE", "", "PAUSE", "Čeká na klávesu", c_pause },
+    { "PERM", "", "PERM [složka]    PERM složka kdo R|RW|NIC    PERM složka [kdo] /D zruší    (kdo: jméno, @skupina, *)", "Práva ke složkám", c_perm },
     { "PING", "", "PING server [počet]", "Ověří spojení se serverem", c_ping },
     { "RD", "RMDIR", "RD adresář [/S i s obsahem]", "Smaže prázdný adresář", c_rd },
     { "REBOOT", "", "REBOOT   nebo Ctrl+Alt+Del", "Restartuje počítač", c_reboot },
     { "REM", "", "REM poznámka", "Poznámka v dávce", c_rem },
     { "REN", "RENAME", "REN starý nový    REN *.TXT *.BAK", "Přejmenuje soubory", c_ren },
     { "RUN", "KS", "RUN skript[.KS] [parametry]    RUN = přehled jazyka", "Spustí skript KalashScript", c_run },
-    { "SERVE", "WWW", "SERVE složka|soubor [port] [/N bez obnovování]    SERVE = stav    SERVE /STOP", "HTTP server", c_serve },
+    { "SERVE", "WWW", "SERVE složka|soubor [port] [/U i nahrávání] [/N bez obnovování]    SERVE = stav    SERVE /STOP", "HTTP server", c_serve },
     { "SETTINGS", "SETUP", "SETTINGS", "Nastavení systému", c_settings },
     { "SYSMON", "TOP", "SYSMON   (F5)", "Monitor systému", c_sysmon },
     { "TIME", "", "TIME [HH:MM[:SS]]", "Zobrazí/nastaví čas", c_time },
     { "TOUCH", "", "TOUCH soubor", "Vytvoří prázdný soubor", c_touch },
     { "TREE", "", "TREE [adresář] [/F i soubory]", "Strom adresářů", c_tree },
     { "TYPE", "CAT", "TYPE soubor", "Vypíše obsah souboru", c_type },
-    { "USER", "", "USER | USER ADD jméno | USER DEL jméno", "Uživatelské účty", c_user },
+    { "UPDATE", "", "UPDATE [adresa|soubor]", "Aktualizuje systém, soubory zůstanou", c_update },
+    { "USER", "", "USER    USER ADD jméno    USER DEL jméno    USER ADMIN jméno [/N odebrat práva správce]", "Uživatelské účty", c_user },
     { "VER", "", "VER", "Verze systému", c_ver },
-    { "VOL", "", "VOL", "Informace o disku", c_vol },
+    { "VOL", "", "VOL", "Jednotky C:, D: ... a volné místo", c_vol },
     { "XCOPY", "", "XCOPY adresář cíl", "Kopíruje celý adresář", c_xcopy },
     { NULL, NULL, NULL, NULL, NULL }
 };
@@ -916,6 +951,13 @@ static const Cmd *find_cmd(const char *s, int len)
 }
 
 /* ---- spousteni ---- */
+/* Uvnitr systemu je "\X" vzdy na C:. Kdo to napise na D:, mysli D:\X. */
+static const char *typed(const char *s, char *out, int size)
+{
+    if (s[0] != '\\' || !fs_drive(fs_cwd) || (s[1] && s[2] == ':')) return s;
+    snprintf(out, size, "%c:%s", fs_cwd[1], s);
+    return out;
+}
 static void parse(char *s, Args *a)
 {
     int nsw = 0;
@@ -931,6 +973,9 @@ static void parse(char *s, Args *a)
         if (a->argc < MAXARG) a->argv[a->argc++] = s;
         while (*s && *s != end) s++;
         if (*s) *s++ = 0;
+        char **last = &a->argv[a->argc - 1];
+        const char *full = typed(*last, a->pool + a->used, sizeof a->pool - a->used);
+        if (full != *last) { *last = a->pool + a->used; a->used += strlen(full) + 1; }
     }
     a->sw[nsw] = 0;
 }
@@ -942,6 +987,14 @@ static bool audited(const Cmd *c)
                                             c_time, c_touch, c_xcopy };
     for (unsigned i = 0; i < sizeof list / sizeof *list; i++) if (c->fn == list[i]) return true;
     return false;
+}
+
+/* co smi jen spravce */
+static bool admin_only(const Cmd *c, const Args *a)
+{
+    return c->fn == c_settings || c->fn == c_install || c->fn == c_update || (c->fn == c_user && a->argc > 1) || (c->fn == c_log && sw(a, 'C'))
+        || ((c->fn == c_date || c->fn == c_time) && a->argc > 1) || (c->fn == c_perm && (a->argc > 2 || sw(a, 'D')))
+        || (c->fn == c_passwd && a->argc > 1 && stricmp(a->argv[1], auth_user));
 }
 
 static bool run_batch(const char *path, Args *a)
@@ -979,7 +1032,7 @@ static bool run_batch(const char *path, Args *a)
         bool quiet = *s == '@';
         if (quiet) s++;
         if (!*s || *s == ':') continue;
-        if (echo_on && !quiet) kprintf("C:%s>%s\n", fs_cwd, s);
+        if (echo_on && !quiet) kprintf("%pP>%s\n", fs_cwd, s);
         exec(s);
     }
     batch_depth--;
@@ -992,7 +1045,11 @@ static void run(char *s)
     Args a = { 0 };
     while (*s == ' ') s++;
     if (!*s) return;
-    if (toup(s[0]) == 'C' && s[1] == ':' && (!s[2] || s[2] == ' ')) return;
+    if (toup(s[0]) >= 'A' && toup(s[0]) <= 'Z' && s[1] == ':' && (!s[2] || s[2] == ' ' || (s[2] == '\\' && !s[3]))) {
+        int r = fs_chdrive(s[0]);
+        if (r) fail(r, s);
+        return;
+    }
 
     int len = 0;
     while (s[len] && !strchr(" \t/\\.\"", s[len])) len++;
@@ -1010,7 +1067,11 @@ static void run(char *s)
     parse(s + len, &a);
     if (c) {
         if (sw(&a, '?')) kprintf("%s\n  %s\n", c->desc, c->usage);
-        else c->fn(&a);
+        else {
+            if (admin_only(c, &a) && !auth_admin(c->name)) { kerr("Příkaz %s smí jen správce.\n", c->name); return; }
+            c->fn(&a);
+            auth_drop();
+        }
     } else if (!run_batch(nm, &a) && !run_script(nm, &a)) kerr("Neznámý příkaz nebo název souboru: %s   (nápověda: HELP)\n", nm);
 }
 
@@ -1043,7 +1104,8 @@ static void exec(char *line)
     }
     char target[PATHMAX];
     if (out) {
-        int r = *out ? fs_abspath(out, target) : E_BADNAME, len = 0;
+        char full[PATHMAX + 4];
+        int r = *out ? fs_abspath(typed(out, full, sizeof full), target) : E_BADNAME, len = 0;
         if (r) { fail(r, out); return; }
         if (capturing) { kerr("Vnořené přesměrování není podporováno\n"); return; }
         if (append) {
@@ -1111,7 +1173,7 @@ void shell_run_file(const char *path)
     full.base = here.base;
     term_set(&full);
     term_clear();
-    snprintf(line, sizeof line, "C:%s", path);
+    snprintf(line, sizeof line, "%pP", path);
     ui_title(line, " \x10 BĚŽÍ ");
     ui_footer("Ctrl+C Přerušit", "PRACUJI", 0x4F);
     run_clean(line);
@@ -1158,7 +1220,9 @@ static bool complete(LineEd *l, bool restart)
                 memset(&files[n], 0, sizeof files[n]);
                 strlcpy(files[n++].name, c->name, 13);
             }
-    total = strlen(head + skip) < PATHMAX - 1 ? fs_list(head + skip, pat, files + n, MAXF - n) : 0;
+    char full[LINE + 8];
+    const char *dir = typed(head + skip, full, sizeof full);
+    total = strlen(dir) < PATHMAX - 1 ? fs_list(dir, pat, files + n, MAXF - n) : 0;
     total = n + (total > 0 ? total : 0);
     for (int i = n; i < total; i++)                 /* bez "." a ".." */
         if (!is_dots(&files[i])) files[n++] = files[i];
@@ -1263,7 +1327,7 @@ void shell_prompt(void)
     if (term_x) term_putc('\n');
     term_color((term_base & 0xF0) | 0x0B);
     if ((term_base >> 4) == 0x0B || (term_base >> 4) == 3) term_color(term_base);
-    kprintf("C:%s>", fs_cwd);
+    kprintf("%pP>", fs_cwd);
     term_color(term_base);
 }
 
@@ -1274,7 +1338,7 @@ static void main_state(int st)
 {
     char t[PATHMAX + 20];
     if (st) { ui_status("PRACUJI", 0x4F); return; }
-    snprintf(t, sizeof t, "%s  C:%s", auth_user, fs_cwd);
+    snprintf(t, sizeof t, "%s  %pP", auth_user, fs_cwd);
     ui_title(t, NULL);
     if (session_available()) ui_footer(SCR_W < 100 ? "F1 Pomoc|F2 Commander|F4 Editor|F5 Monitor|F6 Obnovit relaci"
                           : "F1 Pomoc|F2 Commander|F3 Poslední|F4 Editor|F5 Monitor|F6 Obnovit relaci|F12 CZ/US|Ctrl+T Nový terminál", "PŘIPRAVEN", 0x2F);

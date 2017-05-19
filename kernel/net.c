@@ -182,7 +182,7 @@ static void udp_listen(u16 port) { udp.port = port; udp.len = 0; }
 enum { CLOSED, SYN_SENT, SYN_RCVD, ESTAB, RESET };
 #define RXBUF 65536
 #define TXBUF 16384
-#define SRXBUF 4096
+#define SRXBUF 16384
 typedef struct {
     int state;
     u32 rip, una, nxt, wnd, rcv;
@@ -453,6 +453,7 @@ void tcp_listen(u16 port)
 bool srv_open(int i)  { return sv[i].state == ESTAB || sv[i].state == SYN_RCVD; }
 int  srv_space(int i) { return sv[i].state == ESTAB && !sv[i].fin ? TXBUF - sv[i].tlen : 0; }
 int  srv_read(int i, void *b, int max) { return sv[i].rcount ? conn_read(&sv[i], b, max) : 0; }
+u32  srv_peer(int i)  { return sv[i].rip; }
 bool srv_eof(int i)   { return sv[i].peer_fin && !sv[i].rcount; }
 
 void srv_write(int i, const void *b, int n)         /* n <= srv_space() */

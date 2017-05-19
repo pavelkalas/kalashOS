@@ -76,7 +76,7 @@ static void ready(Term *t)
     else if (t->ks) {
         if (term_x) term_putc('\n');
         term_color((term_base & 0xF0) | 0x0E);
-        kprintf("KS C:%s>", fs_cwd);
+        kprintf("KS %pP>", fs_cwd);
         term_color(term_base);
     } else shell_prompt();
     line_open(&t->line);
@@ -348,7 +348,7 @@ void terms_run(TermSet *s, const char *path)
     fs_relpath(path, rel, sizeof rel);
     kprintf("%s\n", rel);
     t->line.open = false;
-    snprintf(line, sizeof line, "C:%s", path);
+    snprintf(line, sizeof line, "%pP", path);
     begin_run(s);
     shell_exec_line(line);
     end_run();

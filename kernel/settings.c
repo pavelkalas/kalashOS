@@ -13,6 +13,7 @@ void settings_defaults(Settings *s)
     s->color = 0x07;
     s->ip = 0x0A00020F; s->mask = 0xFFFFFF00; s->gw = 0x0A000202; s->dns = 0x0A000203;
     strlcpy(s->web_path, "\\WEB", sizeof s->web_path);
+    strlcpy(s->upd_url, "https://raw.githubusercontent.com/pavelkalas/kalashOS/main/update/kalashos.upd", sizeof s->upd_url);
     s->web_port = 80;
     s->web_live = s->web_list = s->autoexec = 1;
     s->tries = 5;
@@ -27,7 +28,7 @@ static const struct { const char *key; u8 kind; u16 off; int min, max; } keys[] 
     { "obraz_sirka", K_NUM, F(res_w), 640, MAX_W * 8 }, { "obraz_vyska", K_NUM, F(res_h), 400, MAX_H * 16 },
     { "barva", K_HEX, F(color), 0, 255 }, { "sit_rucne", K_NUM, F(net_static), 0, 1 },
     { "ip", K_IP, F(ip), 0, 0 }, { "maska", K_IP, F(mask), 0, 0 }, { "brana", K_IP, F(gw), 0, 0 }, { "dns", K_IP, F(dns), 0, 0 },
-    { "web_start", K_NUM, F(web_auto), 0, 1 }, { "web_cesta", K_TEXT, F(web_path), 0, 0 }, { "web_port", K_NUM, F(web_port), 1, 65535 },
+    { "web_start", K_NUM, F(web_auto), 0, 1 }, { "web_cesta", K_TEXT, F(web_path), 0, 0 }, { "web_heslo", K_TEXT, F(web_pass), 0, 0 }, { "aktualizace", K_TEXT, F(upd_url), 0, 0 }, { "web_port", K_NUM, F(web_port), 1, 65535 },
     { "web_obnova", K_NUM, F(web_live), 0, 1 }, { "web_vypis", K_NUM, F(web_list), 0, 1 },
     { "pokusy", K_NUM, F(tries), 1, 20 }, { "blokace", K_NUM, F(lock_secs), 5, 3600 }, { "zamek_minut", K_NUM, F(autolock), 0, 240 },
     { "min_heslo", K_NUM, F(min_pass), 4, 20 }, { "start", K_NUM, F(boot_mode), 0, 2 }, { "klavesnice", K_NUM, F(keyb), 0, 2 },
@@ -43,9 +44,9 @@ int settings_load(Settings *s)                      /* chybne hodnoty se preskoc
     Ent e;
     settings_defaults(s);
     if (s == &cfg) first = *s;
-    int r = fs_stat(PATH, &e);
-    if (r) return r;
-    int n = fs_read(&e, 0, t, sizeof t - 1);
+    const Cred *o = sys_on();
+    int r = fs_stat(PATH, &e), n = r ? r : fs_read(&e, 0, t, sizeof t - 1);
+    sys_off(o);
     if (n < 0) return n;
     t[n] = 0;
     for (char *p = t; *p;) {
@@ -117,7 +118,7 @@ bool settings_need_relaunch(void)
 /* ---- okno ---- */
 enum { C_VIDEO, C_NET, C_WEB, C_USERS, C_SEC, C_BOOT, C_EDIT, NCAT };
 static const char *const cats[NCAT] = { "Obraz", "Síť", "HTTP server", "Uživatelé", "Zabezpečení", "Start systému", "Editor" };
-enum { T_BOOL, T_PICK, T_NUM, T_IP, T_PATH, T_RES, T_COLOR, T_USER, T_ADD, T_RESET };
+enum { T_BOOL, T_PICK, T_NUM, T_IP, T_PATH, T_RES, T_COLOR, T_USER, T_ADD, T_RESET, T_PASS, T_URL };
 typedef struct { u8 cat, type; u16 off; const char *label; const char *const *opts; int min, max; const char *unit, *help; } Item;
 
 static const char *const how[] = { "Automaticky (DHCP)", "Ručně", NULL };
@@ -136,7 +137,8 @@ static const Item items[] = {
     { C_WEB, T_NUM, F(web_port), "Port", NULL, 1, 65535, "", "Port v KalashOS. Z PC je server na http://localhost:8080, port na PC se nemění." },
     { C_WEB, T_BOOL, F(web_live), "Obnovovat prohlížeč", NULL, 0, 0, "", "Do stránek se přidá skript, který je po uložení změny sám načte znovu." },
     { C_WEB, T_BOOL, F(web_list), "Vypisovat složky", NULL, 0, 0, "", "Když ve složce není INDEX.HTM, ukáže se seznam souborů." },
-    { C_USERS, T_USER, 0, NULL, NULL, 0, 0, "", "Enter změní heslo, Delete účet smaže. Účty se ukládají hned, bez F2." },
+    { C_WEB, T_PASS, F(web_pass), "Nahrávání z prohlížeče", NULL, 0, 0, "", "S heslem jdou soubory na disk i nahrát: http://adresa/__kalash/nahrat. Heslo jde sítí nešifrovaně, používejte ho jen v síti, které věříte." },
+    { C_USERS, T_USER, 0, NULL, NULL, 0, 0, "", "Enter změní heslo, šipka vpravo práva, Delete účet smaže. Účty se ukládají hned, bez F2. Uživatel nesmí měnit nastavení, účty ani \\SYSTEM." },
     { C_USERS, T_ADD, 0, "+ Přidat uživatele", NULL, 0, 0, "", "S prvním účtem se zapne přihlašování při startu a příkaz LOCK." },
     { C_SEC, T_NUM, F(tries), "Pokusů před zablokováním", NULL, 1, 20, "", "Po tolika špatných heslech se přihlášení na čas zablokuje. Restart blokaci nezruší." },
     { C_SEC, T_NUM, F(lock_secs), "Délka zablokování", NULL, 5, 3600, " s", "S každým dalším špatným heslem se zdvojnásobí, nejvýš na hodinu." },
@@ -145,6 +147,7 @@ static const Item items[] = {
     { C_BOOT, T_PICK, F(boot_mode), "Úvodní obrazovka", boots, 0, 0, "", "Při logu ukáže Esc podrobný výpis. Později ho vypíše příkaz DMESG." },
     { C_BOOT, T_PICK, F(keyb), "Klávesnice", keybs, 0, 0, "", "Rozložení po startu. F12 ho přepíná kdykoliv." },
     { C_BOOT, T_BOOL, F(autoexec), "Spouštět AUTOEXEC.BAT", NULL, 0, 0, "", "Dávka s příkazy, které se provedou po každém startu." },
+    { C_BOOT, T_URL, F(upd_url), "Adresa aktualizací", NULL, 0, 0, "", "Odkud si příkaz UPDATE stáhne novou verzi. Podpis balíčku se kontroluje, ať je odkudkoliv." },
     { C_EDIT, T_BOOL, F(intel), "Inteligence", NULL, 0, 0, "", "Editor při psaní napovídá slova, značky a vlastnosti, Tab je doplní. Přepíná se i v editoru: F8, Inteligence." },
     { C_EDIT, T_BOOL, F(autorun), "Autorun", NULL, 0, 0, "", "Každé uložení v editoru soubor hned spustí: skript .KS a .BAT v terminálu, stránku přes HTTP server." },
     { C_BOOT, T_RESET, 0, "Obnovit výchozí nastavení", NULL, 0, 0, "", "Vrátí všechny hodnoty na všech stránkách. Účty zůstanou." },
@@ -158,7 +161,7 @@ static const u16 sizes[][2] = { { 640, 400 }, { 800, 600 }, { 1024, 768 }, { 115
     { 1440, 900 }, { 1600, 900 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 } };
 #define NSIZES (int)(sizeof sizes / sizeof *sizes)
 
-typedef struct { const Item *it; char user[13]; } Row;
+typedef struct { const Item *it; char user[NAMELEN]; } Row;
 static Row rows[NITEMS + 16];
 static int nrows, cat, sel, focus;                  /* focus 0 = vlevo, 1 = vpravo */
 
@@ -169,7 +172,7 @@ static void build(void)
         if (items[i].cat != cat) continue;
         if (items[i].type != T_USER) { rows[nrows++].it = &items[i]; continue; }
         const char *u;
-        for (int k = 0; (u = auth_name(k)); k++) { rows[nrows].it = &items[i]; strlcpy(rows[nrows++].user, u, 13); }
+        for (int k = 0; (u = auth_name(k)); k++) { rows[nrows].it = &items[i]; strlcpy(rows[nrows++].user, u, NAMELEN); }
     }
     if (sel >= nrows) sel = nrows - 1;
 }
@@ -187,13 +190,15 @@ static void value(const Row *r, char *b, int size)
     case T_PICK: strlcpy(b, it->opts[*(const int *)f], size); break;
     case T_NUM:  if (it->off == F(autolock) && !ed.autolock) strlcpy(b, "nikdy", size); else snprintf(b, size, "%d%s", *(const int *)f, it->unit); break;
     case T_IP:   strlcpy(b, net_ipstr(*(const u32 *)f, ip), size); break;
-    case T_PATH: snprintf(b, size, "C:%s", ed.web_path); break;
+    case T_PATH: snprintf(b, size, "%pP", ed.web_path); break;
+    case T_PASS: strlcpy(b, ed.web_pass[0] ? "Povoleno s heslem" : "Vypnuto", size); break;
+    case T_URL:  strlcpy(b, ed.upd_url, size); break;
     case T_RES:  snprintf(b, size, "%d x %d", ed.res_w, ed.res_h); break;
     case T_COLOR:
         snprintf(b, size, "%02X", ed.color);
         for (int i = 0; i < 8; i++) if (colors[i].c == ed.color) strlcpy(b, colors[i].name, size);
         break;
-    case T_USER: strlcpy(b, strcmp(r->user, auth_user) ? "" : "přihlášen", size); break;
+    case T_USER: strlcpy(b, strcmp(r->user, auth_user) ? "" : "přihlášen, ", size); strlcpy(b + strlen(b), auth_is_admin(r->user) ? "správce" : "uživatel", size - strlen(b)); break;
     }
 }
 
@@ -239,7 +244,7 @@ static void draw(void)
     v_fill(0, SCR_H - 2, SCR_W, 1, ' ', 0x0F);
     v_text(1, SCR_H - 2, cat == C_USERS ? "Účty se ukládají hned." : "Změny uložíte klávesou F2, projeví se po restartu.", 0x07, BL_NONE);
     ui_footer(!focus ? "\x18\x19 Oblast|Enter Upravit|F2 Uložit|F10 Konec"
-              : cat == C_USERS ? "\x18\x19 Pohyb|Enter Heslo|Ins Přidat|Del Smazat|Esc Zpět|F2 Uložit|F10 Konec"
+              : cat == C_USERS ? "\x18\x19 Pohyb|Enter Heslo|\x1A Práva|Ins Přidat|Del Smazat|Esc Zpět|F2 Uložit|F10 Konec"
               : "\x18\x19 Pohyb|Enter Změnit|\x1B\x1A Další hodnota|Esc Zpět|F2 Uložit|F10 Konec", "NASTAVENÍ", 0x2F);
 }
 
@@ -296,6 +301,12 @@ static void account(const char *err, const char *ok)       /* err: NULL = povedl
     if (!err) ui_msg("Uživatelé", ok, false);
     else if (*err) ui_msg("Uživatelé", err, true);
     build();
+}
+
+static void role(const char *name)
+{
+    bool on = !auth_is_admin(name);
+    account(auth_role(name, on), on ? "Účet je teď správce." : "Účet je teď běžný uživatel.");
 }
 
 static void add_user(void)
@@ -357,6 +368,18 @@ static void edit(const Row *r)
         if (k) ui_msg(it->label, fs_error(k), true); else strlcpy(ed.web_path, abs, sizeof ed.web_path);
         break;
     }
+    case T_PASS: {
+        char pw[33] = "";
+        if (ed.web_pass[0] && ui_ask(it->label, "Nahrávání je povolené.", "Změnit heslo|Zakázat", false) == 1) { ed.web_pass[0] = 0; break; }
+        if (!ui_password(it->label, "Heslo pro nahrávání:", pw, sizeof pw)) break;
+        if ((int)strlen(pw) < cfg.min_pass) ui_msg(it->label, "Heslo je moc krátké.", true); else auth_secret(pw, ed.web_pass);
+        memset(pw, 0, sizeof pw);
+        break;
+    }
+    case T_URL:
+        strlcpy(b, ed.upd_url, sizeof b);
+        if (ui_input(it->label, "Adresa souboru KALASHOS.UPD:", b, sizeof b)) strlcpy(ed.upd_url, b, sizeof ed.upd_url);
+        break;
     case T_USER: account(auth_passwd(r->user), "Heslo je změněné."); break;
     case T_ADD: add_user(); break;
     case T_RESET:
@@ -432,7 +455,7 @@ void settings_run(void)
         case KEY_ESC: focus = 0; break;
         case KEY_UP: sel = (sel + nrows - 1) % nrows; break;
         case KEY_DOWN: sel = (sel + 1) % nrows; break;
-        case KEY_LEFT: case KEY_RIGHT: if (!off_now(r->it)) step(r->it, k == KEY_LEFT ? -1 : 1); break;
+        case KEY_LEFT: case KEY_RIGHT: if (r->it->type == T_USER) role(r->user); else if (!off_now(r->it)) step(r->it, k == KEY_LEFT ? -1 : 1); break;
         case KEY_ENTER: case ' ': edit(r); break;
         case KEY_INS: if (cat == C_USERS) add_user(); break;
         case KEY_DEL: if (r->it->type == T_USER) account(auth_del(r->user), "Účet je smazaný."); break;

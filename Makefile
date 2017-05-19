@@ -13,7 +13,7 @@ SSLFLAGS := -Ithird_party/shim -I$(SSLDIR)/inc -I$(SSLDIR)/src -DBR_AES_X86NI=0 
 SSLOBJS  := $(patsubst $(SSLDIR)/src/%.c,$(B)/ssl/%.o,$(filter-out %/sysrng.c,$(shell find $(SSLDIR)/src -name '*.c')))
 OBJS     := $(B)/entry.o $(patsubst kernel/%.c,$(B)/%.o,$(wildcard kernel/*.c))
 
-.PHONY: all run test clean newdisk samples usb iso
+.PHONY: all run test clean newdisk samples usb iso update
 
 all: $(IMG)
 
@@ -50,8 +50,9 @@ $(B)/entry.o: kernel/entry.asm $(B)/real.bin $(B)/mbr.bin | $(B)
 $(B)/%.o: kernel/%.c kernel/kernel.h kernel/edit.h Makefile | $(B)
 	gcc $(CFLAGS) -c $< -o $@
 
-$(B)/http.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
+$(B)/http.o $(B)/auth.o $(B)/update.o: CFLAGS += -Ithird_party/shim -I$(SSLDIR)/inc
 $(B)/http.o: kernel/cacerts.inc
+$(B)/update.o: kernel/updkey.inc
 $(B)/boot.o: kernel/logo.inc
 $(B)/video.o: kernel/font.inc
 
@@ -92,6 +93,10 @@ $(B)/cdboot.bin: boot/cdboot.asm | $(B)
 kalashos.iso: $(B)/cdboot.bin $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $(B)/data.pak tools/mkusb.sh tools/mkiso.py tools/addfiles.sh $(wildcard disk/* disk/*/*)
 	SECS=32768 sh tools/mkusb.sh $(B)/boot.bin $(B)/mbr.bin $(B)/kernel.bin $(B)/cd.raw
 	python3 tools/mkiso.py $(B)/cd.raw $(B)/cdboot.bin $@
+
+# Podepsany balicek pro prikaz UPDATE; po nahrani na GitHub si ho pocitace s KalashOS stahnou
+update: $(B)/boot.bin $(B)/kernel.bin $(B)/data.pak tools/mkupd.sh
+	sh tools/mkupd.sh $(B)/boot.bin $(B)/kernel.bin $(B)/data.pak update/kalashos.upd
 
 test: $(IMG)
 	python3 tools/test.py $(B)/boot.bin $(B)/kernel.bin

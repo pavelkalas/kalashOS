@@ -12,7 +12,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 
 #define OS_NAME "KalashOS"
-#define OS_VER  "4.3"
+#define OS_VER  "4.4"
 #define PATHMAX 128             /* velikost bufferu; absolutni cesta ma max 110 znaku */
 
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -232,18 +232,29 @@ void xhci_poll(void);
 int  install_loader(void);              /* zavadec pro UEFI na C: */
 void install_mode(int w, int h);        /* rozliseni pro zavadec UEFI */
 void install_run(void);
+extern bool fs_frozen;                   /* kopiruje se disk, nikdo jiny nesmi zapisovat */
+
+/* ---- update.c ---- */
+void update_run(const char *from);       /* NULL = adresa ze SETTINGS */
 void install_list(void);
 
 /* ---- fat.c ---- */
 enum { A_RO = 1, A_HID = 2, A_SYS = 4, A_VOL = 8, A_DIR = 16, A_ARC = 32 };
 enum { E_OK, E_NOTFOUND = -20, E_NOPATH, E_EXISTS, E_BADNAME, E_FULL, E_IO, E_ISDIR, E_NOTDIR,
-       E_NOTEMPTY, E_RDONLY, E_DIRFULL, E_TOOBIG, E_INUSE, E_SAME, E_INSIDE, E_NET /* popis v net_error */ };
-typedef struct { char name[13]; u8 attr; u16 clus, time, date; u32 size, lba; u16 off; } Ent;
-typedef struct { u16 clus, cur; u32 sec, lba; int off; bool end; u8 buf[512]; } Dir;
+       E_NOTEMPTY, E_RDONLY, E_DIRFULL, E_TOOBIG, E_INUSE, E_SAME, E_INSIDE, E_ACCESS, E_NODRIVE, E_NET /* popis v net_error */ };
+typedef struct { char name[13]; u8 attr, vol; u16 time, date, off; u32 clus, size, lba; } Ent;
+typedef struct { int vol; u32 clus, cur, sec, lba; int off; bool end; u8 buf[512]; } Dir;
+typedef struct { char letter, label[12]; bool f32; u32 total, base; Disk *d; } VolInfo;      /* letter 0 = neni; total v KB */
 
 extern char fs_cwd[PATHMAX];
-extern char fs_label[12];
-int  fs_init(void);
+int  fs_init(void);                              /* pripoji C: */
+void fs_mount_all(void);                         /* D: a dalsi z ostatnich disku */
+void fs_unmount(const Disk *d);
+bool fs_volume(int i, VolInfo *o);               /* i-ta jednotka od C:, false = konec */
+char fs_letter(const Disk *d, u32 base);         /* 0 = neni pripojen */
+bool fs_is_root(const char *abs);
+int  fs_drive(const char *abs);                  /* 0 = C: */
+int  fs_chdrive(char letter);
 const char *fs_error(int e);
 int  fs_abspath(const char *in, char *out);      /* normalizuje a overi cestu */
 void path_join(char *out, const char *dir, const char *name);
@@ -265,8 +276,8 @@ int  fs_rename(const char *src, const char *dst);
 int  fs_copy(const char *src, const char *dst);
 int  fs_copytree(const char *src, const char *dst);
 int  fs_setattr(const char *path, u8 set, u8 clr);
-u32  fs_free(void);
-u32  fs_total(void);
+u32  fs_free_kb(const char *abs);                /* volne misto na jednotce */
+const char *fs_size(u32 kb, char *b);            /* cislo do b, vraci jednotku */
 
 /* ---- ui.c ---- */
 typedef struct { char *b; int max, len, pos, scr; bool mask; } LineEd;
@@ -313,7 +324,17 @@ u8   log_color(const char *line);
 int  log_clear(void);
 
 /* ---- auth.c ---- */
-extern char auth_user[13];
+#define NAMELEN 21                       /* jmeno v Active Directory ma nejvys 20 znaku */
+typedef struct { char name[NAMELEN]; bool admin, domain; char groups[2048]; } Cred;     /* skupiny po radcich */
+extern Cred cred;                        /* kdo je prihlaseny */
+#define auth_user cred.name
+bool auth_admin(const char *what);       /* je to spravce? jinak se na nej zepta */
+void auth_drop(void);                    /* konec prav, ktera povolil spravce */
+const char *auth_role(const char *name, bool admin);
+bool auth_is_admin(const char *name);
+#define SECRETLEN 82                     /* sul$hash */
+void auth_secret(const char *pw, char *out);
+bool auth_secret_ok(const char *pw, const char *secret);
 bool auth_enabled(void);
 void auth_login(bool lock);
 void auth_list(void);
@@ -327,6 +348,17 @@ int  auth_admin_store(void);
 extern char auth_notice[100];            /* zprava po prihlaseni */
 
 typedef struct { u8 *b; u32 n, max; bool load, bad; } Ses;       /* relace: zapis, nebo cteni (load) */
+
+/* ---- perm.c: prava ke slozkam ---- */
+extern const Cred *acting;               /* cimi pravy se pracuje; NULL = system */
+const Cred *sys_on(void);                /* docasne prava systemu, vrati puvodni */
+void sys_off(const Cred *old);
+bool cred_group(const Cred *c, const char *group);
+int  perm_check(const char *abs, bool write);
+int  perm_tree(const char *abs);
+void perm_load(void);
+void perm_list(const char *abs);
+const char *perm_set(const char *abs, const char *who, const char *acc);
 
 /* ---- programy ---- */
 void shell_run(bool safe) __attribute__((noreturn));
@@ -363,7 +395,7 @@ typedef struct {
     int net_static;
     u32 ip, mask, gw, dns;
     int web_auto, web_port, web_live, web_list;
-    char web_path[PATHMAX];
+    char web_path[PATHMAX], web_pass[PATHMAX], upd_url[PATHMAX];
     int tries, lock_secs, autolock, min_pass;
     int intel, autorun;                  /* editor: naseptavac, spustit po ulozeni */
     int boot_mode, keyb, autoexec;       /* 0 logo, 1 vypis, 2 rychle; 0 podle AUTOEXEC, 1 CZ, 2 US */
@@ -380,7 +412,8 @@ void klog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void klog_print(void);
 
 /* ---- web.c ---- */
-const char *web_start(const char *path, int port, bool live, bool dirs);
+/* pass: otisk hesla pro nahravani (auth_secret), prazdny = jen cteni */
+const char *web_start(const char *path, int port, bool live, bool dirs, const char *pass);
 void web_stop(void);
 bool web_running(void);
 bool web_serves(const char *path);       /* zverejnuje server tenhle soubor? */
@@ -395,6 +428,7 @@ extern bool net_quick;
 bool net_parse_ip(const char *s, u32 *ip);
 void tcp_listen(u16 port);
 bool srv_open(int i);
+u32  srv_peer(int i);
 bool srv_eof(int i);
 bool srv_done(int i);
 int  srv_space(int i);

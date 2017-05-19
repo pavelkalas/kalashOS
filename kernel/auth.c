@@ -1,60 +1,28 @@
 /* Uzivatelske ucty, prihlaseni a zamek obrazovky.
  * Hesla: SHA-256(sul + heslo), dale 4096x SHA-256(predchozi + sul).
  * Po nekolika spatnych heslech se prihlaseni zablokuje na cas, ktery se zdvojnasobuje.
- * Stav je v souboru, takze ho restart nevynuluje. Vsechny ucty maji stejna prava.
+ * Stav je v souboru, takze ho restart nevynuluje. Ucet je spravce, nebo bezny uzivatel;
+ * co smi uzivatel, urcuje perm.c.
  * Chrani pristup ke konzoli; data na disku sifrovana nejsou. */
 #include "kernel.h"
+#include "bearssl.h"
 
 #define USERS_PATH "\\SYSTEM\\USERS.CFG"
 #define MAXU 16
 #define ROUNDS 4096
 
-typedef struct { char name[13], salt[17], hash[65]; } User;
+typedef struct { char name[13], salt[17], hash[65]; bool admin; } User;
 static User users[MAXU];
 static int  nusers;
-char auth_user[13] = "ADMIN";
+static bool raised;                                 /* prikaz povolil spravce */
 char auth_notice[100];
 
-/* ---- SHA-256 (zpravy do 119 bajtu staci) ---- */
-static u32 ror(u32 x, int n) { return x >> n | x << (32 - n); }
-
-static void sha256(const u8 *msg, u32 len, u8 out[32])
+static void sha256(const void *p, u32 n, u8 out[32])
 {
-    static const u32 K[64] = {
-        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
-    u32 h[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
-    u8 b[128];
-    u32 total = len < 56 ? 64 : 128;
-    memset(b, 0, sizeof b);
-    memcpy(b, msg, len);
-    b[len] = 0x80;
-    b[total - 2] = len * 8 >> 8;
-    b[total - 1] = len * 8;
-    for (u32 o = 0; o < total; o += 64) {
-        u32 w[64], v[8];
-        for (int i = 0; i < 16; i++)
-            w[i] = (u32)b[o + i * 4] << 24 | b[o + i * 4 + 1] << 16 | b[o + i * 4 + 2] << 8 | b[o + i * 4 + 3];
-        for (int i = 16; i < 64; i++)
-            w[i] = w[i - 16] + w[i - 7] + (ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ w[i - 15] >> 3)
-                 + (ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ w[i - 2] >> 10);
-        memcpy(v, h, sizeof v);
-        for (int i = 0; i < 64; i++) {
-            u32 t1 = v[7] + (ror(v[4], 6) ^ ror(v[4], 11) ^ ror(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + K[i] + w[i];
-            u32 t2 = (ror(v[0], 2) ^ ror(v[0], 13) ^ ror(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
-            memmove(v + 1, v, 28);
-            v[4] += t1;
-            v[0] = t1 + t2;
-        }
-        for (int i = 0; i < 8; i++) h[i] += v[i];
-    }
-    for (int i = 0; i < 32; i++) out[i] = h[i / 4] >> (24 - i % 4 * 8);
+    br_sha256_context c;
+    br_sha256_init(&c);
+    br_sha256_update(&c, p, n);
+    br_sha256_out(&c, out);
 }
 
 static void hash_password(const char *salt, const char *pw, char *hex)
@@ -73,28 +41,47 @@ static void hash_password(const char *salt, const char *pw, char *hex)
     memset(b, 0, sizeof b);
 }
 
-/* ---- soubor uctu: JMENO:sul:hash ---- */
+void auth_secret(const char *pw, char *out)          /* heslo, ktere neni ucet (nahravani na web) */
+{
+    snprintf(out, SECRETLEN, "%08x%08x$", rand32(), rand32());
+    char salt[17];
+    strlcpy(salt, out, sizeof salt);
+    hash_password(salt, pw, out + 17);
+}
+
+bool auth_secret_ok(const char *pw, const char *secret)
+{
+    char salt[17], hex[65];
+    if (strlen(secret) != SECRETLEN - 1 || strlen(pw) > 32) return false;
+    strlcpy(salt, secret, sizeof salt);
+    hash_password(salt, pw, hex);
+    return !strcmp(hex, secret + 17);
+}
+
+/* ---- soubor uctu: JMENO:sul:hash:S (spravce) nebo :U; starsi zaznamy bez prav jsou spravci ---- */
 static void users_load(void)
 {
     static char t[2048];
     Ent e;
     nusers = 0;
-    if (fs_stat(USERS_PATH, &e) || (e.attr & A_DIR)) return;
-    int n = fs_read(&e, 0, t, sizeof t - 1);
+    const Cred *o = sys_on();
+    int n = fs_stat(USERS_PATH, &e) ? -1 : fs_read(&e, 0, t, sizeof t - 1);
+    sys_off(o);
     if (n < 0) return;
     t[n] = 0;
     for (char *p = t; *p && nusers < MAXU;) {
-        char *f[3] = { users[nusers].name, users[nusers].salt, users[nusers].hash };
-        static const int max[3] = { 12, 16, 64 };
+        char role[2] = "", *f[4] = { users[nusers].name, users[nusers].salt, users[nusers].hash, role };
+        static const int max[4] = { 12, 16, 64, 1 };
         int k = 0, len = 0;
         for (; *p && *p != '\n'; p++) {
             if (*p == '\r') continue;
-            if (*p == ':' && k < 2) { f[k++][len] = 0; len = 0; }
+            if (*p == ':' && k < 3) { f[k++][len] = 0; len = 0; }
             else if (len < max[k]) f[k][len++] = *p;
         }
         f[k][len] = 0;
         if (*p) p++;
-        if (k == 2 && len == 64 && f[0][0]) nusers++;
+        users[nusers].admin = role[0] != 'U';
+        if (k >= 2 && strlen(f[2]) == 64 && f[0][0]) nusers++;
     }
 }
 
@@ -102,9 +89,9 @@ static int users_save(void)
 {
     static char t[2048];
     int n = 0;
-    if (!nusers) return fs_delete(USERS_PATH);
+    if (!nusers) { const Cred *o = sys_on(); n = fs_delete(USERS_PATH); sys_off(o); return n; }
     for (int i = 0; i < nusers; i++)
-        n += snprintf(t + n, sizeof t - n, "%s:%s:%s\r\n", users[i].name, users[i].salt, users[i].hash);
+        n += snprintf(t + n, sizeof t - n, "%s:%s:%s:%c\r\n", users[i].name, users[i].salt, users[i].hash, users[i].admin ? 'S' : 'U');
     return sys_write(USERS_PATH, t, n);
 }
 
@@ -164,7 +151,7 @@ static u32 lock_time(void)                          /* delka blokace podle poctu
 static void lock_save(void)
 {
     char b[40];
-    if (!fails) { fs_delete(LOCK_PATH); return; }
+    if (!fails) { const Cred *o = sys_on(); fs_delete(LOCK_PATH); sys_off(o); return; }
     sys_write(LOCK_PATH, b, snprintf(b, sizeof b, "%d %u\r\n", fails, until));
 }
 
@@ -173,8 +160,9 @@ static void lock_load(void)
     char b[40];
     Ent e;
     fails = until = 0;
-    if (fs_stat(LOCK_PATH, &e)) return;
-    int n = fs_read(&e, 0, b, sizeof b - 1);
+    const Cred *o = sys_on();
+    int n = fs_stat(LOCK_PATH, &e) ? -1 : fs_read(&e, 0, b, sizeof b - 1);
+    sys_off(o);
     if (n < 0) return;
     b[n] = 0;
     const char *p = b;
@@ -219,7 +207,7 @@ static const char *confirm_self(void)
 {
     static char e[60];
     char pw[33] = "", label[48];
-    if (!nusers) return NULL;
+    if (!nusers || raised) return NULL;
     snprintf(label, sizeof label, "Vaše současné heslo (%s):", auth_user);
     if (!ui_password("Ověření", label, pw, sizeof pw)) return "";
     int r = try_password(auth_user, pw);
@@ -242,7 +230,7 @@ void auth_list(void)
     users_load();
     if (!nusers) kprintf("Žádné účty - systém se spouští bez přihlášení.\nNový účet: USER ADD jméno\n");
     for (int i = 0; i < nusers; i++)
-        kprintf(" %-14s%s\n", users[i].name, strcmp(users[i].name, auth_user) ? "" : "(přihlášen)");
+        kprintf(" %-14s%-10s%s\n", users[i].name, users[i].admin ? "správce" : "uživatel", strcmp(users[i].name, auth_user) ? "" : "(přihlášen)");
 }
 
 const char *auth_add(const char *name)
@@ -257,6 +245,12 @@ const char *auth_add(const char *name)
     if (nusers >= MAXU) return "Víc než 16 účtů založit nejde.";
     if ((e = confirm_self())) return e;
     User *u = &users[nusers];
+    u->admin = true;                                /* prvni ucet musi byt spravce */
+    if (nusers) {
+        int k = ui_ask("Práva účtu", "Správce smí všechno. Uživatel nesmí měnit nastavení a účty,\ninstalovat, aktualizovat a sahat do \\SYSTEM.", "Uživatel|Správce", false);
+        if (k < 0) return "";
+        u->admin = k == 1;
+    }
     strlcpy(u->name, name, sizeof u->name);
     strupr(u->name);
     if ((e = new_password(u))) return e;
@@ -264,7 +258,27 @@ const char *auth_add(const char *name)
     int r = users_save();
     if (r) return fs_error(r);
     log_event("AUDIT", "vytvořen účet %s", u->name);
-    if (nusers == 1) strlcpy(auth_user, u->name, sizeof auth_user);
+    if (nusers == 1) { strlcpy(auth_user, u->name, sizeof auth_user); cred.admin = true; acting = &cred; }
+    return NULL;
+}
+
+static int admins(void) { int n = 0; for (int i = 0; i < nusers; i++) n += users[i].admin; return n; }
+
+bool auth_is_admin(const char *name) { User *u = user_find(name); return u && u->admin; }
+
+const char *auth_role(const char *name, bool admin)
+{
+    const char *e;
+    users_load();
+    User *u = user_find(name);
+    if (!u) return "Takový účet neexistuje.";
+    if (u->admin == admin) return "Tahle práva účet už má.";
+    if (!admin && admins() == 1) return "Je to jediný správce, nejdřív udělejte správcem někoho jiného.";
+    if ((e = confirm_self())) return e;
+    u->admin = admin;
+    int r = users_save();
+    if (r) return fs_error(r);
+    log_event("AUDIT", "účet %s je %s", u->name, admin ? "správce" : "uživatel");
     return NULL;
 }
 
@@ -276,6 +290,7 @@ const char *auth_del(const char *name)
     User *u = user_find(name);
     if (!u) return "Takový účet neexistuje.";
     if (nusers > 1 && !strcmp(u->name, auth_user)) return "Přihlášeného uživatele smazat nejde.";
+    if (nusers > 1 && u->admin && admins() == 1) return "Je to jediný správce, smazat ho nejde.";
     strlcpy(gone, u->name, sizeof gone);
     if (ui_ask("Smazat účet", nusers == 1 ? "Je to poslední účet, přihlašování se vypne.\nPokračovat?"
                                           : "Opravdu účet smazat?", "Ano|Ne", true) != 0) return "";
@@ -284,7 +299,7 @@ const char *auth_del(const char *name)
     nusers--;
     int r = users_save();
     if (r) return fs_error(r);
-    session_forget(gone);
+    { const Cred *o = sys_on(); session_forget(gone); sys_off(o); }
     log_event("AUDIT", "smazán účet %s", gone);
     return NULL;
 }
@@ -341,6 +356,7 @@ bool auth_admin_ask(void)                           /* false = Esc */
     ui_pop();
     if (k == KEY_ENTER) {
         strlcpy(admin.name, "ADMIN", sizeof admin.name);
+        admin.admin = true;
         snprintf(admin.salt, sizeof admin.salt, "%08x%08x", rand32(), rand32());
         hash_password(admin.salt, pw[0], admin.hash);
     }
@@ -358,6 +374,27 @@ int auth_admin_store(void)                          /* zapise ho na C:, ostatni 
     return users_save();
 }
 
+/* ---- povoleni od spravce pro jeden prikaz ---- */
+bool auth_admin(const char *what)
+{
+    char name[NAMELEN] = "", pw[33] = "", b[80];
+    if (cred.admin || raised || !auth_enabled()) return true;
+    snprintf(b, sizeof b, "%s smí jen správce. Jeho jméno:", what);
+    if (!ui_input("Povolení správce", b, name, 13)) return false;
+    if (!ui_password("Povolení správce", "Heslo správce:", pw, sizeof pw)) return false;
+    int r = try_password(name, pw);
+    memset(pw, 0, sizeof pw);
+    auth_notice[0] = 0;
+    User *u = user_find(name);
+    if (r > 0) { snprintf(b, sizeof b, "Příliš mnoho pokusů. Zkuste to za %d s.", r); ui_msg("Povolení správce", b, true); return false; }
+    if (r || !u || !u->admin) { ui_msg("Povolení správce", r ? "Nesprávné jméno nebo heslo." : "Tento účet není správce.", true); return false; }
+    log_event("AUDIT", "správce %s povolil: %s", u->name, what);
+    acting = NULL;
+    return raised = true;
+}
+
+void auth_drop(void) { if (raised) { raised = false; acting = &cred; } }
+
 /* prihlasovaci obrazovka; bez uctu hned skonci */
 void auth_login(bool lock)
 {
@@ -366,7 +403,7 @@ void auth_login(bool lock)
     LineEd l[2];
     int f = 0;
     void (*hook)(bool) = key_wait_hook;
-    if (!auth_enabled()) return;
+    if (!auth_enabled()) { acting = &cred; return; }
     int bar = ui_bar;
     session_hold(true);
     ui_bar = 0;
@@ -434,6 +471,9 @@ void auth_login(bool lock)
         kbd_flush();
     }
     strlcpy(auth_user, user_find(name)->name, sizeof auth_user);
+    cred.admin = user_find(name)->admin;
+    raised = false;
+    acting = &cred;
     if (title[0]) ui_title(title, flag);
     ui_bar = bar;
     v_restore(&saved);

@@ -105,6 +105,8 @@ void install_list(void)
         kprintf("%2d  %-6s  %12s  ", i + 1, d->bus, disk_size(d, s, sizeof s));
         term_color(term_base);
         kprintf("%s%s\n", d->model, d == sys_disk ? "   (běží z něj systém)" : "");
+        VolInfo v;
+        for (int k = 0; fs_volume(k, &v); k++) if (v.letter && v.d == d) kprintf("            %c: %s\n", v.letter, v.label[0] ? v.label : "bez jmenovky");
         contents(d, t, sizeof t);
         for (char *p = t; *p; ) {
             char *e = strchr(p, '\n');
@@ -146,6 +148,7 @@ static u16 fat[65536];
 static u8 buf[65536], back[65536];
 static u32 done, total;                             /* prubeh v sektorech */
 static char what[80];
+bool fs_frozen;
 static const char *error;
 
 static void progress(void)
@@ -232,7 +235,7 @@ static bool copy_dir(const char *path, u32 lba, u32 max, u32 self, u32 parent, c
         char sub[PATHMAX];
         path_join(sub, path, e.name);
         u32 c = 0, bytes = e.size, cs = spc * 512;
-        snprintf(what, sizeof what, "C:%s", sub);
+        snprintf(what, sizeof what, "%pP", sub);
         if (e.attr & A_DIR) {
             Dir k;
             Ent x;
@@ -410,11 +413,14 @@ void install_run(void)
     if (files > secs - RSV - 1024) { ui_msg("Instalace", "Soubory z C: se na disk nevejdou.", true); return; }
     if (!up && install_loader()) { ui_msg("Instalace", "Na C: se nepodařilo uložit zavaděč pro UEFI.\nJe tam dost místa?", true); return; }
     log_event("AUDIT", "INSTALL %s %s", dst->bus, dst->model);
+    fs_unmount(dst);
     disk_flush();
     ui_push();
     v_cursor_show(false);
     ui_window((SCR_W - 58) / 2, SCR_H / 2 - 4, 58, 8, 0x70, up ? "Aktualizace" : "Instalace", false);
+    fs_frozen = true;
     bool ok = (up ? update(have) : install(secs)) && !disk_sync(dst);
+    fs_frozen = false;
     ui_pop();
     if (!ok) {
         snprintf(text, sizeof text, "%s\n\n%s", error ? error : "Na disk se nepodařilo zapsat.", up ? "Zkuste aktualizaci znovu." : "Instalace není dokončená, z disku se startovat nedá.");

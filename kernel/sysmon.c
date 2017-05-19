@@ -56,7 +56,10 @@ static void refresh(void)
     row(9, "Síť", !net_present() ? "bez karty" : net.ip ? net_ipstr(net.ip, b) : "nepoužita");
     if (GH > 7) row(10, "HTTP server", web_running() ? "běží" : "vypnutý");
 
-    u32 mt = mem_total_kb(), mu = mem_used_kb(), dt = fs_total() / 1024, du = dt - fs_free() / 1024;
+    u32 mt = mem_total_kb(), mu = mem_used_kb(), dt = 0, du;
+    VolInfo vi;
+    if (fs_volume(0, &vi)) dt = vi.total;
+    du = dt - fs_free_kb("\\");
     bar(10, CY + 1, SCR_W - 50, mu, mt);
     snprintf(b, sizeof b, "%s / %s KB", fmt_num(mu, n), fmt_num(mt, m));
     v_text(SCR_W - 28, CY + 1, b, 0x1F, BL_NONE);

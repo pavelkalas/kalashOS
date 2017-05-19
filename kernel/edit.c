@@ -69,7 +69,7 @@ static const char *base_name(const char *path)
 static void title(void)                             /* nahore uprostred klouze cela cesta */
 {
     char p[PATHMAX + 2];
-    snprintf(p, sizeof p, D->path[0] ? "C:%s" : "(nový soubor)", D->path);
+    snprintf(p, sizeof p, D->path[0] ? "%pP" : "(nový soubor)", D->path);
     ui_title(p, D->dirty ? " \x07 NEULOŽENO " : NULL);
 }
 
@@ -387,7 +387,7 @@ static bool save(bool as)
     D->usaved = D->upos;
     D->typing = false;
     D->dirty = false;
-    log_event("AUDIT", "uložen soubor C:%s", D->path);
+    log_event("AUDIT", "uložen soubor %pP", D->path);
     title();
     return true;
 }
@@ -529,7 +529,7 @@ static void open_file(void)
             }
             if (r == E_NOTFOUND) {
                 char m[PATHMAX + 60];
-                snprintf(m, sizeof m, "Soubor zatím neexistuje. Vytvořit ho?\n\nC:%s", path);
+                snprintf(m, sizeof m, "Soubor zatím neexistuje. Vytvořit ho?\n\n%pP", path);
                 if (ui_ask("Otevřít soubor", m, "Ano|Ne", false) == 0) { reset(); set_path(path); }
                 return;
             }
@@ -791,7 +791,7 @@ static void preview(void)                           /* slozka souboru pres HTTP 
     folder(dir);
     if (!web_running() || strcmp(served, dir)) {
         ui_status("PRACUJI", 0x4F);
-        const char *e = web_start(dir, cfg.web_port, true, cfg.web_list);
+        const char *e = web_start(dir, cfg.web_port, true, cfg.web_list, "");
         if (e) { ui_msg("Náhled v prohlížeči", e, true); return; }
         strlcpy(served, dir, sizeof served);
     }
@@ -1193,7 +1193,7 @@ void edit_session(Ses *s, char *lost, int size)
         else D = doc_at(i);
         ses_doc(s, &gone);
         if (!gone) continue;                        /* soubor uz na disku neni */
-        snprintf(lost + strlen(lost), size - strlen(lost), "%sC:%s\n", first ? "Tyto soubory nejdou otevřít, asi už na disku nejsou:\n" : "", D->path);
+        snprintf(lost + strlen(lost), size - strlen(lost), "%s%pP\n", first ? "Tyto soubory nejdou otevřít, asi už na disku nejsou:\n" : "", D->path);
         first = false;
         D->used = false;
         ndoc--;

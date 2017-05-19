@@ -8,8 +8,10 @@ static char lb[LOG_MAX + 512];
 /* zapise systemovy soubor; adresar \SYSTEM pripadne zalozi */
 int sys_write(const char *path, const void *buf, u32 len)
 {
+    const Cred *o = sys_on();
     int r = fs_write(path, buf, len);
     if (r == E_NOPATH && fs_mkdir("\\SYSTEM") == E_OK) r = fs_write(path, buf, len);
+    sys_off(o);
     return r;
 }
 
@@ -36,6 +38,7 @@ void log_event(const char *level, const char *fmt, ...)
     rtc_read(&t);
     snprintf(line, sizeof line, "%02d.%02d.%d %02d:%02d:%02d  %-5s  %-12s %s\r\n",
              t.day, t.mon, t.year, t.hour, t.min, t.sec, level, auth_user, msg);
+    const Cred *o = sys_on();
     if (fs_stat(LOG_PATH, &e) == E_OK && e.size >= LOG_MAX) {   /* plno: nechat novejsi polovinu */
         int n = log_load(), cut = n / 2;
         while (cut < n && lb[cut - 1] != '\n') cut++;
@@ -44,11 +47,14 @@ void log_event(const char *level, const char *fmt, ...)
     /* chyba (treba plny disk) nesmi zastavit praci */
     if (fs_append(LOG_PATH, line, strlen(line)) == E_NOPATH && fs_mkdir("\\SYSTEM") == E_OK)
         fs_append(LOG_PATH, line, strlen(line));
+    sys_off(o);
 }
 
 const char *log_tail(int lines)
 {
+    const Cred *o = sys_on();
     int n = log_load(), i = n;
+    sys_off(o);
     while (i > 0) {
         if (lb[i - 1] == '\n' && i != n && --lines <= 0) break;
         i--;
@@ -56,7 +62,7 @@ const char *log_tail(int lines)
     return lb + i;
 }
 
-int log_clear(void) { return fs_delete(LOG_PATH); }
+int log_clear(void) { const Cred *o = sys_on(); int r = fs_delete(LOG_PATH); sys_off(o); return r; }
 
 u8 log_color(const char *line)
 {

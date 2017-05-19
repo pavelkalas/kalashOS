@@ -1,4 +1,4 @@
-KalashOS 4.3
+KalashOS 4.4
 ===============================
 
 Rychlý start:
@@ -19,7 +19,11 @@ Správa:
   SYSMON               monitor systému (F5)
   LOG                  protokol událostí
   USER ADD JMENO       účet s heslem, pak se přihlašuje při startu
+  USER ADMIN JMENO     udělat z uživatele správce (/N zase odebrat)
+  PERM UCTO PAVEL RW   do složky UCTO smí jen Pavel (a správce)
   LOCK                 zamknout stanici
+  UPDATE               nová verze systému, soubory zůstanou
+  VOL                  disky a flashky; přepíná se napsáním D: nebo C:
   DMESG | MORE         co systém zjistil při startu (při startu Esc)
   Klávesa F8 při startu spustí systém s výchozím nastavením.
 
@@ -30,6 +34,7 @@ Síť:
   GET HTTPS://EXAMPLE.COM/ STRANKA.HTM     stažení souboru (http i https)
   SERVE \WEB           HTTP server; stránku otevřete v prohlížeči na PC,
                        po uložení změny se sama načte znovu
+  SERVE \WEB /U        navíc jde soubory z prohlížeče i nahrát, s heslem
   SERVE /STOP          zastaví server
 
 Obnovení relace:

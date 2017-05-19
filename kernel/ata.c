@@ -18,12 +18,27 @@ static int wait_ready(const Disk *d, bool drq, u32 limit)
     }
 }
 
+/* Pred prikazem: ERR ve stavu patri minulemu prikazu. Po chybe zustane radic uprostred prenosu, spravi ho reset. */
+static int select(const Disk *d, u8 dev)
+{
+    outb(d->a + DRIVE, dev);
+    for (int i = 0; i < 4; i++) inb(d->b);
+    if (inb(d->a + CMD) & 0xA9) {                   /* BSY, DF, DRQ, ERR */
+        outb(d->b, 6);
+        for (u32 t = ticks; ticks - t < 2;) ;       /* cpu_sleep() by mezitim pustil sit, a ta umi sahnout na disk */
+        outb(d->b, 2);
+        for (u32 t = ticks; ticks - t < 2;) ;
+        outb(d->a + DRIVE, dev);
+        for (u32 t = ticks; inb(d->b) & 0x80;) if (ticks - t > 500) return -1;
+    }
+    return 0;
+}
+
 static int rw(Disk *d, u32 lba, u32 n, void *buf, bool wr)
 {
     bool ext = lba + n > 0x0FFFFFFF;
     if (ext && !d->ext) return -1;
-    outb(d->a + DRIVE, 0xE0 | d->c | (ext ? 0 : lba >> 24));
-    if (wait_ready(d, false, 500)) return -1;
+    if (select(d, 0xE0 | d->c | (ext ? 0 : lba >> 24))) return -1;
     if (ext) { outb(d->a + COUNT, 0); outb(d->a + LBA0, lba >> 24); outb(d->a + LBA1, 0); outb(d->a + LBA2, 0); }
     outb(d->a + COUNT, n);
     outb(d->a + LBA0, lba); outb(d->a + LBA1, lba >> 8); outb(d->a + LBA2, lba >> 16);
@@ -40,8 +55,7 @@ static int rw(Disk *d, u32 lba, u32 n, void *buf, bool wr)
 
 static int flush(Disk *d)
 {
-    outb(d->a + DRIVE, 0xE0 | d->c);
-    if (wait_ready(d, false, 500)) return -1;
+    if (select(d, 0xE0 | d->c)) return -1;
     outb(d->a + CMD, 0xE7);
     return wait_ready(d, false, 3000);
 }

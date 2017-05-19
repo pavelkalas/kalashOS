@@ -56,6 +56,7 @@ int words_lists(void)
     Ent e;
     if (loaded) return nlists;
     loaded = true;
+    const Cred *o = sys_on();
     for (int i = 0; i < 2; i++) {                   /* na disk, aby si je clovek mohl upravit */
         int n;
         const char *p = pack_get(files[i], &n);
@@ -95,6 +96,7 @@ int words_lists(void)
         }
         add_list(names[i], "", buf, o);
     }
+    sys_off(o);
     return nlists;
 }
 

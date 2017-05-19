@@ -206,11 +206,15 @@ void kmain(void)
     disk_init();
     if (!sys_disk) klog("disk: disk se systémem se nepodařilo najít");
     int r = fs_init(), sr = E_IO;
-    if (!r) klog("fat16: svazek %s, %s KB, volno %s KB", fs_label, fmt_num(fs_total() / 1024, n), fmt_num(fs_free() / 1024, n2));
+    fs_mount_all();
+    VolInfo vi;
+    for (int i = 0; fs_volume(i, &vi); i++)
+        if (vi.letter) klog("fat%d: %c: %s, %s KB%s", vi.f32 ? 32 : 16, vi.letter, vi.label[0] ? vi.label : "bez jmenovky", fmt_num(vi.total, n), i ? "" : ", systém");
     if (!r && sys_base && !sys_media) install_loader();     /* po aktualizaci disku vymenit i zavadec pro UEFI */
     settings_defaults(&cfg);
     if (!r) sr = settings_load(&cfg);
     klog(sr ? "cfg: vlastní nastavení není, platí výchozí" : "cfg: načteno \\SYSTEM\\SETTINGS.CFG");
+    perm_load();
     host_init();
 
     v_init(cfg.res_w, cfg.res_h);
@@ -236,8 +240,8 @@ void kmain(void)
     bool users = auth_enabled();
     unit(true, users ? "Správa účtů: přihlášení je vyžadováno" : "Správa účtů: žádné účty, start bez přihlášení");
     if (cfg.web_auto && !key_safe) {
-        const char *e = web_start(cfg.web_path, cfg.web_port, cfg.web_live, cfg.web_list);
-        unit(!e, e ? "HTTP server: %s" : "HTTP server zveřejňuje C:%s", e ? e : cfg.web_path);
+        const char *e = web_start(cfg.web_path, cfg.web_port, cfg.web_live, cfg.web_list, cfg.web_pass);
+        unit(!e, e ? "HTTP server: %s" : "HTTP server zveřejňuje %pP", e ? e : cfg.web_path);
     }
     klog("kernel: start dokončen, spouštím terminál");
 

@@ -41,7 +41,7 @@ static void draw(int i)
     if (p->sel < p->top) p->top = p->sel;
     if (p->sel >= p->top + LIST) p->top = p->sel - LIST + 1;
     v_fill(x, 1, pw, ph, ' ', P_ATTR);
-    snprintf(t, sizeof t, "C:%s", p->dir);
+    snprintf(t, sizeof t, "%pP", p->dir);
     u8 ta = i == act ? 0x30 : P_ATTR;
     bool fits = (int)strlen(t) <= pw - 6;
     ui_frame(x, 1, pw, ph, P_ATTR, fits ? t : NULL, ta, true);
@@ -87,18 +87,21 @@ static void draw_path(void)
     v_fill(0, SCR_H - 2, SCR_W, 1, ' ', 0x0F);
     n = strlen(rel);
     v_text(1, SCR_H - 2, n > w ? rel + n - w : rel, 0x0F, BL_NONE);
-    snprintf(b, sizeof b, "volno %s B", fmt_num(fs_free(), num));
+    const char *unit = fs_size(fs_free_kb(p->dir), num);
+    snprintf(b, sizeof b, "volno %s %s", num, unit[0] == 'G' ? unit : "B");
     v_text(SCR_W - 1 - (int)strlen(b), SCR_H - 2, b, 0x07, BL_NONE);
 }
 
 static void draw_all(void)
 {
+    VolInfo vi;
     ui_title(picking ? "Kalash Commander - vyberte soubor" : "Kalash Commander", NULL);
     draw(0);
     draw(1);
     draw_path();
     if (picking) { ui_footer("Enter Otevřít|Tab Druhý panel|Esc Zrušit", "VÝBĚR", 0x2F); return; }
-    ui_footer("F1 Pomoc|F3 Číst|F4 Edit|F5 Kopie|F6 Přesun|F7 Adr|F8 Smaž|F9 Nový|F10 Konec", NULL, 0);
+    ui_footer(fs_volume(1, &vi) ? "F1 Pomoc|F3 Číst|F4 Edit|F5 Kopie|F6 Přesun|F7 Adr|F8 Smaž|F9 Nový|F10 Konec|F11 Disk"
+              : "F1 Pomoc|F3 Číst|F4 Edit|F5 Kopie|F6 Přesun|F7 Adr|F8 Smaž|F9 Nový|F10 Konec", NULL, 0);
 }
 
 static void report(int e, const char *what) { if (e) ui_msg(what, fs_error(e), true); }
@@ -110,7 +113,10 @@ static void enter_dir(Panel *p, const Ent *e)
     char old[13] = "";
     if (!is_dots(e)) {
         char t[PATHMAX];
+        Dir d;
         path_join(t, p->dir, e->name);
+        int r = fs_opendir(t, &d);
+        if (r) { report(r, e->name); return; }
         strlcpy(p->dir, t, PATHMAX);
     } else {
         int n = strlen(p->dir);
@@ -120,6 +126,29 @@ static void enter_dir(Panel *p, const Ent *e)
     }
     p->sel = p->top = 0;
     load(p, old);
+}
+
+static void pick_drive(Panel *p)                    /* F11 */
+{
+    static char t[12][60];
+    const char *it[12];
+    char num[16], where[12][4];
+    VolInfo v;
+    int n = 0, at = 0;
+    for (int i = 0; n < 12 && fs_volume(i, &v); i++) {
+        if (!v.letter) continue;
+        if (fs_drive(p->dir) == i) at = n;
+        const char *unit = fs_size(v.total, num);
+        snprintf(where[n], sizeof where[n], i ? "\\%c:" : "\\", v.letter);
+        snprintf(t[n], sizeof t[n], "%c:  %-12s %-5s %12s %s", v.letter, v.label[0] ? v.label : "-", v.f32 ? "FAT32" : "FAT16", num, unit);
+        it[n] = t[n];
+        n++;
+    }
+    int k = ui_menu("Jednotka", it, n, at);
+    if (k < 0 || k == at) return;
+    strlcpy(p->dir, where[k], PATHMAX);
+    p->sel = p->top = 0;
+    load(p, NULL);
 }
 
 static void transfer(Panel *p, Ent *e, bool move)
@@ -150,7 +179,7 @@ static void transfer(Panel *p, Ent *e, bool move)
     if (!r) {
         ui_status("PRACUJI", 0x4F);
         r = move ? fs_rename(src, abs) : fs_copytree(src, abs);
-        if (!r) log_event("AUDIT", "KC: %s C:%s do C:%s", move ? "přesun" : "kopie", src, abs);
+        if (!r) log_event("AUDIT", "KC: %s %pP do %pP", move ? "přesun" : "kopie", src, abs);
     }
     report(r, move ? "Přesun se nezdařil" : "Kopírování se nezdařilo");
     reload(NULL);
@@ -197,6 +226,7 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
         switch (k) {
         case KEY_ESC: case KEY_F10: goto out;
         case KEY_TAB: act = !act; break;
+        case KEY_F11: pick_drive(p); break;
         case KEY_UP:   if (p->sel) p->sel--; break;
         case KEY_DOWN: if (p->sel + 1 < p->n) p->sel++; break;
         case KEY_PGUP: p->sel = p->sel > LIST ? p->sel - LIST : 0; break;
@@ -223,7 +253,7 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
                 "F5 F6         kopírovat / přesunout, přejmenovat\n"
                 "F7 F9         nový adresář / nový soubor\n"
                 "F8, Del       smazat\n"
-                "F12           klávesnice CZ/US", false);
+                "F11           jiná jednotka (D:, E: ...)\n"                "F12           klávesnice CZ/US", false);
             break;
         case KEY_F3: case KEY_F4:
             if (!real || dir) break;
@@ -256,7 +286,7 @@ static bool commander(const char *dir, char *out)   /* out != NULL: jen vybrat s
             if (ui_ask("Smazat", q, "Ano|Ne", true) != 0) break;
             ui_status("MAŽU", 0x4F);
             int r = dir ? fs_deltree(path) : fs_delete(path);
-            if (!r) log_event("AUDIT", "KC: smazáno C:%s", path);
+            if (!r) log_event("AUDIT", "KC: smazáno %pP", path);
             report(r, "Smazání se nezdařilo");
             reload(NULL);
             break;

@@ -2,7 +2,7 @@
 
 Malý operační systém ve stylu MS-DOS pro x86 PC. Bootuje z vlastního zavaděče,
 běží v 32bitovém chráněném režimu ve volitelném rozlišení (výchozí 1024×768, 128×48 znaků), ukládá
-soubory na skutečný disk FAT16, umí na internet (ping, http i https) a má vlastní HTTP server. Na kartě bez Bochs VBE použije VESA BIOS, a když ani to nejde, textový režim 80×25.
+soubory na skutečný disk (FAT16 a FAT32), umí na internet (ping, http i https), má vlastní HTTP server a uživatele s právy. Na kartě bez Bochs VBE použije VESA BIOS, a když ani to nejde, textový režim 80×25.
 
 ## Spuštění
 
@@ -14,6 +14,7 @@ Ve Windows stačí `run.bat`. Ve WSL/Linuxu:
     make samples    # doplní ukázkové skripty na existující disk (KalashOS nesmí běžet)
     make usb        # kalashos-usb.img, instalační obraz na flashku
     make iso        # kalashos.iso, instalační CD (ve Windows isogen.bat)
+    make update     # update/kalashos.upd, podepsaný balíček pro příkaz UPDATE (ve Windows updgen.bat)
     make newdisk    # nový prázdný disk (SMAŽE soubory uložené v KalashOS)
 
 Disk je soubor `kalashos.img`. Nový build v něm vymění jen zavaděč a kernel,
@@ -26,12 +27,12 @@ uložené soubory zůstanou.
 | Terminál | F1 nápověda, F2 Kalash Commander, F3 poslední příkaz, F4 editor, F5 monitor systému, Tab doplnění, ↑↓ historie, PgUp předchozí výpis |
 | Terminály v záložkách | Ctrl+T nový, Ctrl+Mezera další, Ctrl+1 až 5 přímo, Ctrl+R přejmenovat, Ctrl+W zavřít |
 | Editor | F2 uložit, F6 dokumentace, F7 terminál, F8 menu, F9 spustit nebo náhled webu, Alt+T další okno, F1 všechny klávesy |
-| Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor |
+| Commander | Tab panel, Enter otevřít nebo spustit skript, F3 číst, F4 upravit, F5 kopie, F6 přesun, F7 adresář, F8 smazat, F9 nový soubor, F11 jiný disk |
 | Všude | F12 klávesnice CZ/US |
 
 Příkazy: `DISKS INSTALL DIR CD MD RD COPY XCOPY MOVE REN DEL DELTREE TYPE MORE EDIT TOUCH FIND
 TREE ATTRIB ECHO CLS COLOR DATE TIME KEYB MEM VOL VER KC PAUSE CALL RUN SYSMON LOG
-USER PASSWD LOCK SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
+USER PASSWD PERM LOCK UPDATE SETTINGS DMESG ABOUT NET PING NSLOOKUP GET SERVE REBOOT EXIT`.
 Podrobnosti vypíše `HELP příkaz`. Fungují masky (`*.TXT`), přesměrování (`>`, `>>`, `| MORE`)
 a dávky `.BAT` s parametry `%1`–`%9`; po startu se spustí `AUTOEXEC.BAT`.
 
@@ -76,6 +77,27 @@ Nainstalovaný disk startuje z obojího. Síťové karty jsou v části [Síť](
 
 `EXIT` nebo tlačítko na počítači; v Proxmoxu a jiných správcích virtuálních počítačů Shutdown.
 Rozepsaná práce se uloží do relace a po startu ji vrátí F6.
+
+## Další disky
+
+Ostatní oddíly a flashky s FAT16 nebo FAT32 dostanou při startu písmena D:, E: a další. `D:` na disk
+přepne, `VOL` je vypíše a v Commanderu je vybírá F11. Kopírovat a přesouvat jde i mezi disky.
+Každý disk si pamatuje složku, ve které jste byli naposledy; `\DATA` bez písmene znamená aktuální disk.
+NTFS, exFAT ani ext4 systém nečte. Flashku pod UEFI neuvidí, chybí ovladač USB disků; pod BIOSem ano,
+když je zapojená už při startu.
+
+## Aktualizace
+
+`UPDATE` stáhne novou verzi z adresy v `SETTINGS`, `UPDATE soubor` ji vezme z disku nebo flashky
+a `UPDATE http://…` odjinud. Vymění jen systém, soubory, účty a nastavení zůstanou. Každý zápis se
+hned přečte zpátky; když disk selže, vrátí se původní verze. Vypnutí počítače během zápisu
+(několik vteřin) ale systém poškodí, spraví ho instalační médium volbou Aktualizovat.
+
+Balíček vyrobí `make update` nebo `updgen.bat` a podepíše ho klíčem `keys/update.pem`. Systém přijme jen balíček
+s platným podpisem a vyšší verzí. Klíč do gitu nepatří: zálohujte si ho, bez něj další aktualizaci
+nevydáte, a kdo ho získá, může vašim počítačům podstrčit cokoliv. Kdo si KalashOS sestavuje sám,
+smaže `kernel/updkey.inc` a spustí `sh tools/mkupd.sh klic`.
+Výchozí adresa vede na `update/kalashos.upd` v tomto repozitáři a funguje, jen když je repozitář veřejný.
 
 ## Nastavení a start
 
@@ -199,9 +221,17 @@ Adresa se získá přes DHCP při prvním použití.
 
 `SERVE \WEB` zveřejní složku na `http://localhost:8080/` v prohlížeči na PC (je-li port obsazený,
 vezme se další volný; skutečnou adresu vypíše `SERVE`). Do stránek HTML se přidá krátký skript,
-který je po uložení souboru HTML, CSS nebo JS sám načte znovu. Server umí jen čtení a http bez
-šifrování, je dostupný jen z tohoto PC a složku `\SYSTEM` neposílá. Jména delší než 8.3 si zkrátí
+který je po uložení souboru HTML, CSS nebo JS sám načte znovu. Server umí jen http bez
+šifrování, v QEMU je dostupný jen z tohoto PC a složku `\SYSTEM` neposílá. Jména delší než 8.3 si zkrátí
 (`index.html` najde `INDEX.HTM`) a texty z CP852 převádí na UTF-8.
+
+**Nahrávání souborů.** `SERVE \WEB /U` se zeptá na heslo a pod výpis složky přidá formulář; ve složce
+s `INDEX.HTM` je na adrese `/__kalash/nahrat`. Natrvalo se heslo nastaví v `SETTINGS` (Nahrávání z prohlížeče).
+Existující soubor se přepíše až po potvrzení, do `\SYSTEM`, `\EFI` a na `AUTOEXEC.BAT` se nahrávat nedá a po
+pěti špatných heslech server půl minuty nahrávání odmítá. Heslo i soubory jdou sítí nešifrovaně, takže jen v síti,
+které věříte. Z příkazové řádky:
+
+    curl -T foto.jpg -H "X-Heslo: heslo" http://localhost:8080/FOTO.JPG
 
 Https ověřuje certifikát proti 112 kořenům z balíku Mozilla, jméno serveru i platnost, takže
 musí sedět datum v systému. `GET /K` ověření vypne, pak ale nic nezaručuje, s kým mluvíte.
@@ -213,9 +243,24 @@ z QEMU povolení `net.ipv4.ping_group_range`, `make run` ho pod rootem nastaví 
 
 `USER ADD jméno` založí účet a od té chvíle se při startu vyžaduje přihlášení; `LOCK`
 stanici zamkne. Po několika špatných heslech (výchozí 5) se přihlášení zablokuje na 30 s
-a s každým dalším pokusem na dvojnásobek, nejvýš na hodinu; restart to nezruší. Účty přidává, mění
-a maže přihlášený uživatel po zadání svého hesla, všechny mají stejná práva. Hesla jsou uložená jako solený SHA-256 (4096 kol). Chrání to jen
+a s každým dalším pokusem na dvojnásobek, nejvýš na hodinu; restart to nezruší. Hesla jsou uložená jako solený SHA-256 (4096 kol). Chrání to jen
 konzoli: disk šifrovaný není a kdo má přístup k `kalashos.img`, soubory přečte.
+
+**Správce a uživatel.** První účet je správce, u dalších se `USER ADD` zeptá. `USER ADMIN jméno` správce přidá,
+`/N` odebere. Uživatel nesmí do `\SYSTEM`, nezmění `AUTOEXEC.BAT` ani `\EFI` a příkazy jako `SETTINGS`, `USER`,
+`INSTALL`, `UPDATE`, `PERM` nebo `DATE` mu musí heslem povolit správce, vždy jen na ten jeden příkaz.
+
+**Práva ke složkám.** Bez pravidla smí do složky každý. Jakmile ho dostane, smí do ní jen ten, kdo je na seznamu, a správce.
+Platí to i pro podsložky, dokud nemají vlastní seznam, a stejně pro skripty, Commander i HTTP server.
+
+| Příkaz | Co dělá |
+|---|---|
+| `PERM` | vypíše pravidla |
+| `PERM UCTO PAVEL RW` | Pavel smí číst i zapisovat |
+| `PERM UCTO * R` | ostatní jen číst (`NIC` = nesmí vůbec) |
+| `PERM UCTO @UCETNI RW` | totéž pro skupinu |
+| `PERM UCTO /D` | pravidla zruší |
+
 Změny souborů, přihlášení a starty se zapisují do `\SYSTEM\EVENTS.LOG` (příkaz `LOG`).
 
 ## Soubory mezi Windows/Linuxem a KalashOS
@@ -242,7 +287,9 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
     kernel/xhci.c      USB klávesnice pod UEFI
     kernel/disk.c      seznam disků; ovladače pci, ata, ahci, nvme, virtio, scsi (LSI, PVSCSI), bios
     kernel/install.c   INSTALL a DISKS
-    kernel/fat.c       FAT16
+    kernel/fat.c       FAT16 a FAT32, písmena disků
+    kernel/perm.c      práva ke složkám (PERM)
+    kernel/update.c    UPDATE, balíček skládá a podepisuje tools/mkupd.sh
     kernel/nic.c       síťové karty Intel a Realtek (VirtIO je ve virtio.c)
     kernel/net.c       ARP, IP, ICMP, UDP, DHCP, DNS, TCP
     kernel/http.c      HTTP/1.1, HTTPS, stahování
@@ -267,7 +314,7 @@ Při vypnutém systému přes mtools (texty jsou v kódování CP852):
 
 ## Omezení
 
-IPv4, jedno odchozí a 12 příchozích TCP spojení najednou, jen celá čísla ve skriptech. Názvy souborů 8.3, jeden disk (primární ATA master), BIOS/legacy boot.
+IPv4, jedno odchozí a 12 příchozích TCP spojení najednou, jen celá čísla ve skriptech. Názvy souborů 8.3.
 Programy `.COM` a `.EXE` pro MS-DOS spustit nejdou. Potřebuje 64 MB paměti, editor otevře soubor do 512 KB.
 
 ## Licence dat

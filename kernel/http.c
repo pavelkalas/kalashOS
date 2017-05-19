@@ -416,6 +416,6 @@ int http_download(const char *url, const char *path, bool insecure, bool show)
         if (r) r = fail("Nelze zapsat na disk: %s", fs_error(r));
     }
     if (r < 0) { fs_delete(d.tmp); return r; }
-    log_event("AUDIT", "staženo %.70s do C:%s", url, abs);
+    log_event("AUDIT", "staženo %.70s do %pP", url, abs);
     return d.q.received;
 }

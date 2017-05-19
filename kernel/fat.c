@@ -1,17 +1,25 @@
-/* Souborovy system FAT16 (nazvy 8.3). Zapisuje se rovnou na disk: nejdriv
+/* Souborove systemy FAT16 a FAT32 (nazvy 8.3). Zapisuje se rovnou na disk: nejdriv
  * data do volnych clusteru, pak FAT, pak polozka adresare, nakonec se uvolni
- * stara verze - pri vypadku tak zustane bud stary, nebo novy obsah. */
+ * stara verze - pri vypadku tak zustane bud stary, nebo novy obsah.
+ *
+ * C: je systemovy svazek, D: a dalsi jsou oddily na ostatnich discich. Uvnitr systemu je cesta
+ * na C: "\DIR\SOUBOR" a jinde "\D:\DIR\SOUBOR"; pro lidi ji vypise format %pP. */
 #include "kernel.h"
 
 char fs_cwd[PATHMAX] = "\\";
-char fs_label[12] = "KALASHOS";
 
-static bool mounted;
-static u16 fat[65536];
-static u8  fat_dirty[256];
-static u32 fat_lba, fat_secs, fat_copies, root_lba, root_secs, data_lba, spc, nclus, csize;
-static u32 hint = 2;
-static u8  cbuf[65536];                             /* jeden cluster */
+typedef struct {
+    Disk *d;                                        /* NULL = neni pripojen */
+    u32 base, fat_lba, fat_secs, copies, root_lba, root_secs, root_clus, data_lba, spc, nclus, csize, hint, info;
+    u32 free;                                       /* volnych clusteru, NOFREE = jeste nespocitano */
+    bool f32, changed;
+    char label[12];
+} Vol;
+#define NOFREE 0xFFFFFFFF
+#define MAXVOL 12
+static Vol vols[MAXVOL];
+static int nvols = 1;
+static u8  cbuf[65536], xbuf[65536];                /* jeden cluster; xbuf pri kopirovani */
 
 const char *fs_error(int e)
 {
@@ -19,6 +27,7 @@ const char *fs_error(int e)
     case E_OK:       return "OK";
     case E_NOTFOUND: return "Soubor nebo adresář nenalezen";
     case E_NOPATH:   return "Cesta nenalezena";
+    case E_NODRIVE:  return "Taková jednotka tu není";
     case E_EXISTS:   return "Soubor nebo adresář již existuje";
     case E_BADNAME:  return "Neplatný název (max. 8 znaků + 3 přípona, bez mezer)";
     case E_FULL:     return "Disk je plný";
@@ -31,6 +40,7 @@ const char *fs_error(int e)
     case E_INUSE:    return "Adresář se právě používá";
     case E_SAME:     return "Zdroj a cíl jsou totožné";
     case E_INSIDE:   return "Cíl leží uvnitř zdrojového adresáře";
+    case E_ACCESS:   return "Přístup odepřen - nemáte oprávnění";
     default:         return "Chyba při práci s diskem";
     }
 }
@@ -40,98 +50,277 @@ static u32 rd32(const u8 *p) { return rd16(p) | (u32)rd16(p + 2) << 16; }
 static void wr16(u8 *p, u16 v) { p[0] = v; p[1] = v >> 8; }
 static void wr32(u8 *p, u32 v) { wr16(p, v); wr16(p + 2, v >> 16); }
 
-static bool valid(u32 c) { return c >= 2 && c < nclus + 2; }
-static u32 clus_lba(u16 c) { return data_lba + (c - 2) * spc; }
+static int vread(const Vol *v, u32 lba, u32 n, void *b) { return disk_io(v->d, v->base + lba, n, b, false); }
+static int vwrite(const Vol *v, u32 lba, u32 n, const void *b) { return disk_io(v->d, v->base + lba, n, (void *)b, true); }
+static bool valid(const Vol *v, u32 c) { return c >= 2 && c < v->nclus + 2; }
+static u32 clus_lba(const Vol *v, u32 c) { return v->data_lba + (c - 2) * v->spc; }
 
-int fs_init(void)
+/* ---- FAT: sektory se drzi v pameti, cela tabulka C: se tam vejde ---- */
+#define NCACHE 256
+static u8 cache[NCACHE][512];
+static struct { Vol *v; u32 sec; bool dirty; } tag[NCACHE];
+static u32 fat_gen;                                 /* zmena = zapamatovana mista v retezcich neplati */
+
+static int cache_out(int i)
 {
-    u8 b[512];
-    if (!sys_disk || disk_read(0, 1, b)) return E_IO;
-    u32 total = rd16(b + 19) ? rd16(b + 19) : rd32(b + 32);
-    spc = b[13];
-    fat_lba = rd16(b + 14);
-    fat_copies = b[16];
-    fat_secs = rd16(b + 22);
-    if (rd16(b + 11) != 512 || !spc || spc > 128 || !fat_copies || !fat_secs || fat_secs > 256) return E_IO;
-    root_lba = fat_lba + fat_copies * fat_secs;
-    root_secs = (rd16(b + 17) * 32 + 511) / 512;
-    data_lba = root_lba + root_secs;
-    if (total <= data_lba) return E_IO;
-    nclus = (total - data_lba) / spc;
-    csize = spc * 512;
-    if (nclus < 4085 || nclus >= 65525 || (nclus + 2) * 2 > fat_secs * 512) return E_IO;
-    if (disk_read(fat_lba, fat_secs, fat)) return E_IO;
-    mounted = true;
+    int e = 0;
+    for (u32 k = 0; k < tag[i].v->copies; k++)
+        if (vwrite(tag[i].v, tag[i].v->fat_lba + k * tag[i].v->fat_secs + tag[i].sec, 1, cache[i])) e = E_IO;
+    tag[i].dirty = false;
+    return e;
+}
 
-    for (u32 s = 0; s < root_secs; s++) {           /* jmenovka svazku */
-        if (disk_read(root_lba + s, 1, b)) return E_IO;
-        for (int i = 0; i < 512; i += 32) {
-            u8 *r = b + i;
-            if (!r[0]) return E_OK;
-            if (r[0] != 0xE5 && r[11] == A_VOL) {
-                memcpy(fs_label, r, 11);
-                for (int j = 10; j >= 0 && fs_label[j] == ' '; j--) fs_label[j] = 0;
-                return E_OK;
-            }
+static u8 *fat_sector(Vol *v, u32 sec)
+{
+    int i = sec % NCACHE;
+    if (tag[i].v == v && tag[i].sec == sec) return cache[i];
+    if (tag[i].v && tag[i].dirty) { disk_sync(tag[i].v->d); cache_out(i); }
+    tag[i].v = NULL;
+    if (vread(v, v->fat_lba + sec, 1, cache[i])) return NULL;
+    tag[i].v = v;
+    tag[i].sec = sec;
+    return cache[i];
+}
+
+static u32 fat_get(Vol *v, u32 c)                   /* chyba cteni = 1, to neni ani volny, ani platny cluster */
+{
+    u8 *b = fat_sector(v, v->f32 ? c / 128 : c / 256);
+    if (!b) return 1;
+    return v->f32 ? rd32(b + c % 128 * 4) & 0x0FFFFFFF : rd16(b + c % 256 * 2);
+}
+
+static void fat_set(Vol *v, u32 c, u32 to)
+{
+    u32 sec = v->f32 ? c / 128 : c / 256;
+    u8 *b = fat_sector(v, sec);
+    if (!b) return;
+    if (v->f32) { b += c % 128 * 4; wr32(b, (rd32(b) & 0xF0000000) | (to & 0x0FFFFFFF)); }
+    else wr16(b + c % 256 * 2, to);
+    tag[sec % NCACHE].dirty = v->changed = true;
+    fat_gen++;
+}
+
+/* Poradi na disku hlida disk_sync(): data, pak FAT, pak adresar. */
+static int fat_flush(Vol *v)
+{
+    int e = disk_sync(v->d) ? E_IO : E_OK;
+    for (int i = 0; i < NCACHE; i++) if (tag[i].v == v && tag[i].dirty && cache_out(i)) e = E_IO;
+    if (v->changed && v->info && v->free != NOFREE) {       /* FAT32 si pocet volnych clusteru pamatuje na disku */
+        u8 b[512];
+        if (!vread(v, v->info, 1, b) && rd32(b) == 0x41615252 && rd32(b + 484) == 0x61417272) {
+            wr32(b + 488, v->free);
+            wr32(b + 492, v->hint);
+            vwrite(v, v->info, 1, b);
         }
     }
-    return E_OK;
+    v->changed = false;
+    return disk_sync(v->d) ? E_IO : e;
 }
 
-/* ---- FAT ---- */
-static void fat_set(u16 c, u16 v) { fat[c] = v; fat_dirty[c / 256] = 1; }
+static int put_sector(Vol *v, u32 lba, const void *b) { return vwrite(v, lba, 1, b) || disk_sync(v->d) ? -1 : 0; }
 
-/* Poradi na disku hlidaji disk_flush(): data, pak FAT, pak adresar. */
-static int fat_flush(void)
+static u32 free_clusters(Vol *v)
 {
-    int e = disk_flush() ? E_IO : E_OK;
-    for (u32 s = 0; s < fat_secs; s++) {
-        if (!fat_dirty[s]) continue;
-        for (u32 k = 0; k < fat_copies; k++)
-            if (disk_write(fat_lba + k * fat_secs + s, 1, &fat[s * 256])) e = E_IO;
-        fat_dirty[s] = 0;
+    if (!v->d) return 0;
+    if (v->free != NOFREE) return v->free;
+    u32 n = 0, per = v->f32 ? 128 : 256;
+    fat_flush(v);
+    for (u32 s = 0; s < v->fat_secs && s * per < v->nclus + 2; s += 128) {
+        u32 k = v->fat_secs - s < 128 ? v->fat_secs - s : 128;
+        if (vread(v, v->fat_lba + s, k, cbuf)) return 0;
+        for (u32 c = 0; c < k * per && s * per + c < v->nclus + 2; c++)
+            if (s * per + c >= 2 && !(v->f32 ? ((u32 *)cbuf)[c] & 0x0FFFFFFF : ((u16 *)cbuf)[c])) n++;
     }
-    return disk_flush() ? E_IO : e;
+    return v->free = n;
 }
 
-static int put_sector(u32 lba, const void *b) { return disk_write(lba, 1, b) || disk_flush() ? -1 : 0; }
-
-static void chain_free(u16 c)
+static void chain_free(Vol *v, u32 c)
 {
-    while (valid(c)) {
-        u16 n = fat[c];
-        fat_set(c, 0);
+    free_clusters(v);
+    while (valid(v, c)) {
+        u32 n = fat_get(v, c);
+        fat_set(v, c, 0);
+        v->free++;
         c = n;
     }
 }
 
-static u32 free_clusters(void)
-{
-    u32 n = 0;
-    if (mounted) for (u32 c = 2; c < nclus + 2; c++) if (!fat[c]) n++;
-    return n;
-}
-
-static int chain_alloc(u32 n, u16 *first)
+static int chain_alloc(Vol *v, u32 n, u32 *first)
 {
     *first = 0;
     if (!n) return E_OK;
-    if (free_clusters() < n) return E_FULL;
-    u16 prev = 0;
-    for (u32 c = hint; n; c++) {
-        if (c >= nclus + 2) c = 2;
-        if (fat[c]) continue;
-        fat_set(c, 0xFFFF);
-        if (prev) fat_set(prev, c); else *first = c;
+    if (free_clusters(v) < n) return E_FULL;
+    u32 prev = 0, seen = 0;
+    for (u32 c = v->hint; n; c++) {
+        if (c >= v->nclus + 2) c = 2;
+        if (++seen > v->nclus + 1) { chain_free(v, *first); return E_IO; }     /* disk nejde cist */
+        if (fat_get(v, c)) continue;
+        fat_set(v, c, 0x0FFFFFFF);
+        if (prev) fat_set(v, prev, c); else *first = c;
         prev = c;
-        hint = c;
+        v->hint = c;
+        v->free--;
         n--;
     }
     return E_OK;
 }
 
-u32 fs_free(void)  { return free_clusters() * csize; }
-u32 fs_total(void) { return nclus * csize; }
+/* ---- pripojeni ---- */
+static void unmount(Vol *v)
+{
+    for (int i = 0; i < NCACHE; i++) if (tag[i].v == v) tag[i].v = NULL;
+    fat_gen++;
+    memset(v, 0, sizeof *v);
+}
+
+static bool mount(Vol *v, Disk *d, u32 base)
+{
+    u8 b[512];
+    unmount(v);
+    if (!d || disk_io(d, base, 1, b, false)) return false;
+    u32 total = rd16(b + 19) ? rd16(b + 19) : rd32(b + 32), rsv = rd16(b + 14);
+    v->spc = b[13];
+    v->copies = b[16];
+    v->fat_secs = rd16(b + 22);
+    if (rd16(b + 11) != 512 || !v->spc || v->spc & (v->spc - 1) || !rsv || !v->copies || v->copies > 4 || b[21] < 0xF0) return false;
+    if (!v->fat_secs) {
+        v->f32 = true;
+        v->fat_secs = rd32(b + 36);
+        v->root_clus = rd32(b + 44);
+        if (b[40] & 0x80 || rd16(b + 42) || rd16(b + 17)) return false;         /* jen jedna z tabulek je platna, nezname */
+        if (rd16(b + 48) && rd16(b + 48) < rsv) v->info = rd16(b + 48);
+    }
+    v->fat_lba = rsv;
+    v->root_lba = rsv + v->copies * v->fat_secs;
+    v->root_secs = (rd16(b + 17) * 32 + 511) / 512;
+    v->data_lba = v->root_lba + v->root_secs;
+    if (!v->fat_secs || v->fat_secs > 0x200000 || total <= v->data_lba) return false;
+    v->nclus = (total - v->data_lba) / v->spc;
+    v->csize = v->spc * 512;
+    if (v->nclus < 4085 || (!v->f32 && v->nclus >= 65525) || v->nclus >= 0x0FFFFFF5) return false;
+    if ((v->nclus + 2 + (v->f32 ? 127 : 255)) / (v->f32 ? 128 : 256) > v->fat_secs) return false;
+    v->base = base;
+    v->hint = 2;
+    v->free = NOFREE;
+    v->d = d;
+    u32 lba = v->f32 ? clus_lba(v, v->root_clus) : v->root_lba, n = v->f32 ? v->spc : v->root_secs;
+    if (v->f32 && !valid(v, v->root_clus)) { v->d = NULL; return false; }
+    for (u32 s = 0; s < n; s++) {                   /* jmenovka svazku */
+        if (vread(v, lba + s, 1, b)) { v->d = NULL; return false; }
+        for (int i = 0; i < 512; i += 32) {
+            u8 *r = b + i;
+            if (!r[0]) return true;
+            if (r[0] == 0xE5 || r[11] != A_VOL) continue;
+            memcpy(v->label, r, 11);
+            for (int j = 10; j >= 0 && v->label[j] == ' '; j--) v->label[j] = 0;
+            return true;
+        }
+    }
+    return true;
+}
+
+int fs_init(void) { return mount(&vols[0], sys_disk, sys_base) ? E_OK : E_IO; }
+
+static void add(Disk *d, u32 base)
+{
+    if (nvols == MAXVOL || (d == sys_disk && base == sys_base)) return;
+    for (int i = 0; i < nvols; i++) if (vols[i].d == d && vols[i].base == base) return;
+    if (mount(&vols[nvols], d, base)) nvols++; else unmount(&vols[nvols]);
+}
+
+/* zavadeci oddil UEFI do seznamu nepatri, KalashOS ma ale stejny typ */
+static bool hidden(Disk *d, u32 base)
+{
+    u8 b[512];
+    return disk_io(d, base, 1, b, false) || memcmp(b + 3, "KALASHOS", 8);
+}
+
+static void probe(Disk *d)
+{
+    static const u8 esp[16] = { 0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B };
+    u8 b[512], g[512];
+    int had = nvols;
+    if (disk_io(d, 0, 1, b, false)) return;
+    add(d, 0);                                      /* flashka bez oddilu */
+    if (nvols > had || rd16(b + 510) != 0xAA55) return;
+    if (b[450] == 0xEE) {                           /* GPT */
+        if (disk_io(d, 1, 1, g, false) || memcmp(g, "EFI PART", 8) || rd32(g + 84) != 128 || rd32(g + 76)) return;
+        u32 at = rd32(g + 72), cnt = rd32(g + 80);
+        for (u32 i = 0; i < cnt && i < 128; i++) {
+            if (i % 4 == 0 && disk_io(d, at + i / 4, 1, g, false)) return;
+            const u8 *e = g + i % 4 * 128;
+            if (rd32(e) && !rd32(e + 36) && (memcmp(e, esp, 16) || !hidden(d, rd32(e + 32)))) add(d, rd32(e + 32));
+        }
+        return;
+    }
+    u32 ext = 0;
+    for (int i = 0; i < 4; i++) {
+        const u8 *e = b + 446 + i * 16;
+        if (e[4] == 5 || e[4] == 15) ext = rd32(e + 8);
+        else if (e[4] && (e[4] != 0xEF || !hidden(d, rd32(e + 8)))) add(d, rd32(e + 8));
+    }
+    for (u32 at = ext, i = 0; at && i < 16; i++) {  /* logicke oddily jsou v retezu */
+        if (disk_io(d, at, 1, b, false) || rd16(b + 510) != 0xAA55) return;
+        if (b[450]) add(d, at + rd32(b + 454));
+        at = rd32(b + 470) ? ext + rd32(b + 470) : 0;
+    }
+}
+
+void fs_mount_all(void) { for (int i = 0; i < ndisks; i++) probe(&disks[i]); }
+
+void fs_unmount(const Disk *d)                      /* disk se bude prepisovat */
+{
+    for (int i = 1; i < nvols; i++) if (vols[i].d == d) unmount(&vols[i]);
+    if (fs_cwd[1] && fs_cwd[2] == ':') strlcpy(fs_cwd, "\\", sizeof fs_cwd);
+}
+
+/* cislo svazku z absolutni cesty; rest = cesta v nem */
+static int vol_of(const char *abs, const char **rest)
+{
+    bool other = abs[0] == '\\' && abs[1] && abs[2] == ':';
+    if (rest) *rest = other ? abs + 3 : abs;
+    return other ? abs[1] - 'C' : 0;
+}
+
+static bool vol_ok(int i) { return i >= 0 && i < nvols && vols[i].d; }
+
+bool fs_volume(int i, VolInfo *o)
+{
+    if (i >= nvols) return false;
+    memset(o, 0, sizeof *o);
+    if (!vol_ok(i)) return true;                    /* letter 0 = pismeno je ted volne */
+    Vol *v = &vols[i];
+    o->letter = 'C' + i;
+    o->f32 = v->f32;
+    o->d = v->d;
+    o->base = v->base;
+    o->total = v->nclus / 2 * v->spc + (v->nclus & 1) * v->spc / 2;
+    strlcpy(o->label, v->label, sizeof o->label);
+    return true;
+}
+
+char fs_letter(const Disk *d, u32 base)
+{
+    for (int i = 0; i < nvols; i++) if (vols[i].d == d && vols[i].base == base) return 'C' + i;
+    return 0;
+}
+
+bool fs_is_root(const char *abs) { return !abs[1] || (abs[2] == ':' && !abs[3]); }
+int fs_drive(const char *abs) { return vol_of(abs, NULL); }
+u32 fs_free_kb(const char *abs)
+{
+    int i = vol_of(abs, NULL);
+    if (!vol_ok(i)) return 0;
+    u32 n = free_clusters(&vols[i]);
+    return n / 2 * vols[i].spc + (n & 1) * vols[i].spc / 2;
+}
+
+const char *fs_size(u32 kb, char *b)                /* cislo do b, vraci jednotku */
+{
+    if (kb < 4194304) { fmt_num(kb * 1024, b); return "bajtů"; }
+    snprintf(b, 16, "%u,%u", kb / 1048576, kb % 1048576 * 10 / 1048576);
+    return "GB";
+}
 
 /* ---- nazvy a cesty ---- */
 static bool to83(const char *s, int len, u8 *out)
@@ -167,13 +356,18 @@ static void from83(const u8 *r, char *out)
 
 int fs_abspath(const char *in, char *out)
 {
-    int n = 0;
-    if (toup(in[0]) == 'C' && in[1] == ':') in += 2;
-    else if (in[0] && in[1] == ':') return E_NOPATH;
-    if (*in != '\\' && *in != '/' && fs_cwd[1]) {
+    int n = 0, root;
+    const char *dr = in[0] == '\\' && in[1] && in[2] == ':' ? in + 1 : in[0] && in[1] == ':' ? in : NULL;
+    if (dr) {                                       /* "D:\X", "D:X" i vnitrni "\D:\X" */
+        int i = toup(dr[0]) - 'C';
+        if (!vol_ok(i)) return E_NODRIVE;
+        in = dr + 2;
+        if (i) { out[0] = '\\'; out[1] = 'C' + i; out[2] = ':'; n = 3; }
+    } else if (*in != '\\' && *in != '/' && fs_cwd[1]) {
         n = strlen(fs_cwd);
         memcpy(out, fs_cwd, n);
     }
+    root = n > 2 && out[2] == ':' ? 3 : 0;
     while (*in) {
         while (*in == '\\' || *in == '/') in++;
         int len = 0;
@@ -181,7 +375,7 @@ int fs_abspath(const char *in, char *out)
         if (!len) break;
         if (len == 1 && in[0] == '.') { }
         else if (len == 2 && in[0] == '.' && in[1] == '.') {
-            while (n > 0 && out[--n] != '\\') { }
+            while (n > root && out[--n] != '\\') { }
         } else {
             u8 raw[11];
             char name[13];
@@ -212,6 +406,7 @@ void fs_relpath(const char *abs, char *out, int size)
 {
     int common = 0, n = 0;                          /* konec posledni spolecne casti */
     out[0] = 0;
+    if (vol_of(abs, NULL) != vol_of(fs_cwd, NULL)) { snprintf(out, size, "%pP", abs); return; }
     if (fs_cwd[1])
         for (int i = 0;; i++) {
             bool ea = !abs[i] || abs[i] == '\\', ec = !fs_cwd[i] || fs_cwd[i] == '\\';
@@ -231,13 +426,16 @@ void fs_relpath(const char *abs, char *out, int size)
 static bool path_inside(const char *dir, const char *sub)
 {
     int n = strlen(dir);
+    if (vol_of(dir, NULL) != vol_of(sub, NULL)) return false;
     if (!dir[1]) return true;
     return !strncmp(dir, sub, n) && (!sub[n] || sub[n] == '\\');
 }
 
 /* ---- adresare ---- */
-static void dir_open(Dir *d, u16 clus)
+static void dir_open(Dir *d, int vol, u32 clus)
 {
+    if (!clus && vols[vol].f32) clus = vols[vol].root_clus;
+    d->vol = vol;
     d->clus = d->cur = clus;
     d->sec = d->lba = 0;
     d->off = 0;
@@ -246,20 +444,21 @@ static void dir_open(Dir *d, u16 clus)
 
 static u8 *dir_raw(Dir *d)
 {
+    Vol *v = &vols[d->vol];
     if (d->end) return NULL;
     if (d->lba) d->off += 32;
     if (!d->lba || d->off >= 512) {
         if (d->lba) d->sec++;
         if (!d->clus) {
-            if (d->sec >= root_secs) goto end;
-            d->lba = root_lba + d->sec;
+            if (d->sec >= v->root_secs) goto end;
+            d->lba = v->root_lba + d->sec;
         } else {
-            if (d->sec && d->sec % spc == 0) d->cur = fat[d->cur];
-            if (!valid(d->cur) || d->sec > 65536) goto end;
-            d->lba = clus_lba(d->cur) + d->sec % spc;
+            if (d->sec && d->sec % v->spc == 0) d->cur = fat_get(v, d->cur);
+            if (!valid(v, d->cur) || d->sec > 65536) goto end;
+            d->lba = clus_lba(v, d->cur) + d->sec % v->spc;
         }
         d->off = 0;
-        if (disk_read(d->lba, 1, d->buf)) goto end;
+        if (vread(v, d->lba, 1, d->buf)) goto end;
     }
     return d->buf + d->off;
 end:
@@ -277,7 +476,8 @@ bool fs_next(Dir *d, Ent *e)
         e->attr = r[11];
         e->time = rd16(r + 22);
         e->date = rd16(r + 24);
-        e->clus = rd16(r + 26);
+        e->clus = rd16(r + 26) | (vols[d->vol].f32 ? (u32)rd16(r + 20) << 16 : 0);
+        e->vol = d->vol;
         e->size = rd32(r + 28);
         e->lba = d->lba;
         e->off = d->off;
@@ -288,27 +488,30 @@ bool fs_next(Dir *d, Ent *e)
 
 bool is_dots(const Ent *e) { return e->name[0] == '.'; }
 
-static int dir_find(u16 clus, const char *name, Ent *e)
+static int dir_find(int vol, u32 clus, const char *name, Ent *e)
 {
     Dir d;
-    dir_open(&d, clus);
+    dir_open(&d, vol, clus);
     while (fs_next(&d, e)) if (!strcmp(e->name, name)) return E_OK;
     return E_NOTFOUND;
 }
 
 static int stat_abs(const char *abs, Ent *e)
 {
-    if (!mounted) return E_IO;
+    const char *p;
+    int vol = vol_of(abs, &p);
+    if (!vol_ok(vol)) return vol ? E_NODRIVE : E_IO;
     memset(e, 0, sizeof *e);
+    e->vol = vol;
     e->attr = A_DIR;
     e->name[0] = '\\';
-    for (const char *p = abs; *p == '\\' && p[1];) {
+    while (*p == '\\' && p[1]) {
         char name[13];
         int n = 0;
         for (p++; *p && *p != '\\'; p++) name[n++] = *p;
         name[n] = 0;
         if (!(e->attr & A_DIR)) return E_NOPATH;
-        int r = dir_find(e->clus, name, e);
+        int r = dir_find(vol, e->clus, name, e);
         if (r) return *p ? E_NOPATH : r;
     }
     return E_OK;
@@ -318,6 +521,7 @@ int fs_stat(const char *path, Ent *e)
 {
     char abs[PATHMAX];
     int r = fs_abspath(path, abs);
+    if (!r) r = perm_check(abs, false);
     return r ? r : stat_abs(abs, e);
 }
 
@@ -327,18 +531,22 @@ int fs_opendir(const char *path, Dir *d)
     int r = fs_stat(path, &e);
     if (r) return r == E_NOTFOUND ? E_NOPATH : r;
     if (!(e.attr & A_DIR)) return E_NOTDIR;
-    dir_open(d, e.clus);
+    dir_open(d, e.vol, e.clus);
     return E_OK;
 }
 
 /* cil zapisu: rodicovsky adresar + nazev; exist = nalezena stavajici polozka */
-typedef struct { char abs[PATHMAX]; u16 parent; u8 raw[11]; bool exist; Ent e; } Target;
+typedef struct { char abs[PATHMAX]; Vol *v; int vol; u32 parent; u8 raw[11]; bool exist; Ent e; } Target;
 
 static int target(const char *path, Target *t)
 {
     int r = fs_abspath(path, t->abs);
-    if (r) return r;
-    if (!t->abs[1]) return mounted ? E_ISDIR : E_IO;
+    if (r || (r = perm_check(t->abs, true))) return r;
+    const char *rest;
+    t->vol = vol_of(t->abs, &rest);
+    t->v = &vols[t->vol];
+    if (!vol_ok(t->vol)) return E_IO;
+    if (!rest[0] || !rest[1]) return E_ISDIR;
     char up[PATHMAX];
     strlcpy(up, t->abs, sizeof up);
     int n = strlen(up);
@@ -351,7 +559,7 @@ static int target(const char *path, Target *t)
     if (!(p.attr & A_DIR)) return E_NOPATH;
     t->parent = p.clus;
     to83(name, strlen(name), t->raw);
-    t->exist = dir_find(p.clus, name, &t->e) == E_OK;
+    t->exist = dir_find(t->vol, p.clus, name, &t->e) == E_OK;
     return E_OK;
 }
 
@@ -363,44 +571,49 @@ static void stamp(u8 *raw)
     wr16(raw + 24, (t.year - 1980) << 9 | t.mon << 5 | t.day);
 }
 
-static int zero_cluster(u16 c)
+static int zero_cluster(Vol *v, u32 c)
 {
-    memset(cbuf, 0, csize);
-    return disk_write(clus_lba(c), spc, cbuf) ? E_IO : E_OK;
+    memset(cbuf, 0, v->csize);
+    return vwrite(v, clus_lba(v, c), v->spc, cbuf) ? E_IO : E_OK;
 }
 
-static int dir_add(u16 parent, const u8 *raw)
+static void put_clus(u8 *raw, u32 c) { wr16(raw + 26, c); wr16(raw + 20, c >> 16); }
+
+static int dir_add(int vol, u32 parent, const u8 *raw)
 {
+    Vol *v = &vols[vol];
     Dir d;
     u8 *r;
-    dir_open(&d, parent);
+    dir_open(&d, vol, parent);
+    parent = d.clus;
     while ((r = dir_raw(&d)))
         if (!r[0] || r[0] == 0xE5) {
             memcpy(r, raw, 32);
-            return put_sector(d.lba, d.buf) ? E_IO : E_OK;
+            return put_sector(v, d.lba, d.buf) ? E_IO : E_OK;
         }
     if (!parent) return E_DIRFULL;                  /* koren ma pevnou velikost */
-    u16 last = parent, c;
-    while (valid(fat[last])) last = fat[last];
-    int e = chain_alloc(1, &c);
+    u32 last = parent, c;
+    while (valid(v, c = fat_get(v, last))) last = c;
+    int e = chain_alloc(v, 1, &c);
     if (e) return e;
-    if ((e = zero_cluster(c))) { chain_free(c); return e; }
-    fat_set(last, c);
-    if ((e = fat_flush())) return e;
+    if ((e = zero_cluster(v, c))) { chain_free(v, c); return e; }
+    fat_set(v, last, c);
+    if ((e = fat_flush(v))) return e;
     u8 sec[512];
     memset(sec, 0, 512);
     memcpy(sec, raw, 32);
-    return put_sector(clus_lba(c), sec) ? E_IO : E_OK;
+    return put_sector(v, clus_lba(v, c), sec) ? E_IO : E_OK;
 }
 
 /* smaze polozku i pripadne dlouhe nazvy (LFN) z Windows/Linuxu pred ni */
-static int dir_remove(u16 parent, u32 lba, u16 off)
+static int dir_remove(int vol, u32 parent, u32 lba, u16 off)
 {
+    Vol *v = &vols[vol];
     struct { u32 lba; u16 off; } run[21];
     int n = 0;
     Dir d;
     u8 *r;
-    dir_open(&d, parent);
+    dir_open(&d, vol, parent);
     while ((r = dir_raw(&d))) {
         bool hit = d.lba == lba && d.off == off;
         if (!hit && r[0] != 0xE5 && r[11] == 0x0F) {
@@ -411,9 +624,9 @@ static int dir_remove(u16 parent, u32 lba, u16 off)
         run[n].lba = lba; run[n++].off = off;
         while (n--) {
             u8 s[512];
-            if (disk_read(run[n].lba, 1, s)) return E_IO;
+            if (vread(v, run[n].lba, 1, s)) return E_IO;
             s[run[n].off] = 0xE5;
-            if (put_sector(run[n].lba, s)) return E_IO;
+            if (put_sector(v, run[n].lba, s)) return E_IO;
         }
         return E_OK;
     }
@@ -421,29 +634,29 @@ static int dir_remove(u16 parent, u32 lba, u16 off)
 }
 
 /* zapsat polozku souboru (novou, nebo prepsat starou a uvolnit jeji data) */
-static int commit(Target *t, u16 first, u32 size, const Ent *times)
+static int commit(Target *t, u32 first, u32 size, const Ent *times)
 {
     u8 raw[32];
-    int e = fat_flush();
+    int e = fat_flush(t->v);
     if (e) return e;
     memset(raw, 0, 32);
     memcpy(raw, t->raw, 11);
     raw[11] = A_ARC;
     stamp(raw);
     if (times) { wr16(raw + 22, times->time); wr16(raw + 24, times->date); }
-    wr16(raw + 26, first);
+    put_clus(raw, first);
     wr32(raw + 28, size);
     if (!t->exist) {
-        e = dir_add(t->parent, raw);
-        if (e) { chain_free(first); fat_flush(); }
+        e = dir_add(t->vol, t->parent, raw);
+        if (e) { chain_free(t->v, first); fat_flush(t->v); }
         return e;
     }
     u8 s[512];
-    if (disk_read(t->e.lba, 1, s)) return E_IO;
+    if (vread(t->v, t->e.lba, 1, s)) return E_IO;
     memcpy(s + t->e.off, raw, 32);
-    if (put_sector(t->e.lba, s)) return E_IO;
-    chain_free(t->e.clus);
-    return fat_flush();
+    if (put_sector(t->v, t->e.lba, s)) return E_IO;
+    chain_free(t->v, t->e.clus);
+    return fat_flush(t->v);
 }
 
 static int writable(const Target *t)
@@ -457,27 +670,33 @@ static int writable(const Target *t)
 /* ---- soubory ---- */
 int fs_read(const Ent *e, u32 off, void *buf, u32 len)
 {
+    static struct { u32 gen, first, idx, c; int vol; } at;      /* kde skoncilo minule cteni, velke soubory se ctou po castech */
+    Vol *v = &vols[e->vol];
     if (e->attr & A_DIR) return E_ISDIR;
+    if (!v->d) return E_IO;
     if (off >= e->size) return 0;
     if (len > e->size - off) len = e->size - off;
     u8 *out = buf;
-    u32 done = 0;
-    u16 c = e->clus;
-    for (u32 skip = off / csize; skip && valid(c); skip--) c = fat[c];
-    off %= csize;
+    u32 done = 0, c = e->clus, idx = 0, want = off / v->csize;
+    if (at.gen == fat_gen && at.vol == e->vol && at.first == c && at.idx <= want) { idx = at.idx; c = at.c; }
+    for (; idx < want && valid(v, c); idx++) c = fat_get(v, c);
+    off %= v->csize;
     while (done < len) {
-        if (!valid(c)) return E_IO;
-        u32 n = csize - off;
+        if (!valid(v, c)) return E_IO;
+        at.gen = fat_gen; at.vol = e->vol; at.first = e->clus; at.idx = idx; at.c = c;
+        u32 n = v->csize - off;
         if (n > len - done) n = len - done;
-        if (!off && n == csize) {
-            if (disk_read(clus_lba(c), spc, out + done)) return E_IO;
+        if (!off && n == v->csize) {
+            if (vread(v, clus_lba(v, c), v->spc, out + done)) return E_IO;
         } else {
-            if (disk_read(clus_lba(c), spc, cbuf)) return E_IO;
-            memcpy(out + done, cbuf + off, n);
+            u32 a = off / 512, k = (off + n + 511) / 512 - a;
+            if (vread(v, clus_lba(v, c) + a, k, cbuf)) return E_IO;
+            memcpy(out + done, cbuf + off % 512, n);
         }
         done += n;
         off = 0;
-        c = fat[c];
+        idx++;
+        c = fat_get(v, c);
     }
     return done;
 }
@@ -485,17 +704,19 @@ int fs_read(const Ent *e, u32 off, void *buf, u32 len)
 int fs_write(const char *path, const void *buf, u32 len)
 {
     Target t;
-    u16 first;
+    u32 first;
     int e = target(path, &t);
     if (e || (e = writable(&t))) return e;
-    if ((e = chain_alloc((len + csize - 1) / csize, &first))) return e;
+    Vol *v = t.v;
+    u32 csize = v->csize;
+    if ((e = chain_alloc(v, (len + csize - 1) / csize, &first))) return e;
     const u8 *p = buf;
     u32 left = len;
-    for (u16 c = first; left; c = fat[c]) {
+    for (u32 c = first; left; c = fat_get(v, c)) {
         u32 n = left < csize ? left : csize;
         memset(cbuf, 0, csize);
         memcpy(cbuf, p, n);
-        if (disk_write(clus_lba(c), spc, cbuf)) { chain_free(first); fat_flush(); return E_IO; }
+        if (!valid(v, c) || vwrite(v, clus_lba(v, c), v->spc, cbuf)) { chain_free(v, first); fat_flush(v); return E_IO; }
         p += n;
         left -= n;
     }
@@ -506,39 +727,42 @@ int fs_write(const char *path, const void *buf, u32 len)
 int fs_append(const char *path, const void *buf, u32 len)
 {
     Target t;
-    u16 last = 0, first = 0;
+    u32 last = 0, first = 0;
     const u8 *p = buf;
     u32 left = len;
     int e = target(path, &t);
     if (e || (e = writable(&t))) return e;
     if (!t.exist) return fs_write(path, buf, len);
-    for (u16 c = t.e.clus; valid(c); c = fat[c]) last = c;
+    Vol *v = t.v;
+    u32 csize = v->csize;
+    if (t.e.size + len < len) return E_TOOBIG;
+    for (u32 c = t.e.clus; valid(v, c); c = fat_get(v, c)) last = c;
     u32 used = t.e.size % csize, room = used ? csize - used : 0;
     u32 now = left < room ? left : room;
-    if ((e = chain_alloc((left - now + csize - 1) / csize, &first))) return e;
+    if ((e = chain_alloc(v, (left - now + csize - 1) / csize, &first))) return e;
     if (now) {                                      /* doplnit posledni cluster */
-        if (!last || disk_read(clus_lba(last), spc, cbuf)) { chain_free(first); return E_IO; }
+        if (!last || vread(v, clus_lba(v, last), v->spc, cbuf)) { chain_free(v, first); return E_IO; }
         memcpy(cbuf + used, p, now);
-        if (disk_write(clus_lba(last), spc, cbuf)) { chain_free(first); return E_IO; }
+        if (vwrite(v, clus_lba(v, last), v->spc, cbuf)) { chain_free(v, first); return E_IO; }
         p += now;
         left -= now;
     }
-    for (u16 c = first; left; c = fat[c]) {
+    for (u32 c = first; left; c = fat_get(v, c)) {
         u32 n = left < csize ? left : csize;
         memset(cbuf, 0, csize);
         memcpy(cbuf, p, n);
-        if (disk_write(clus_lba(c), spc, cbuf)) { chain_free(first); fat_flush(); return E_IO; }
+        if (!valid(v, c) || vwrite(v, clus_lba(v, c), v->spc, cbuf)) { chain_free(v, first); fat_flush(v); return E_IO; }
         p += n;
         left -= n;
     }
-    if (first && last) fat_set(last, first);
-    if ((e = fat_flush())) return e;
+    if (first && last) fat_set(v, last, first);
+    if ((e = fat_flush(v))) return e;
     u8 s[512], *r = s + t.e.off;
-    if (disk_read(t.e.lba, 1, s)) return E_IO;
-    if (!last) wr16(r + 26, first);
+    if (vread(v, t.e.lba, 1, s)) return E_IO;
+    if (!last) put_clus(r, first);
     wr32(r + 28, t.e.size + len);
     stamp(r);
-    return put_sector(t.e.lba, s) ? E_IO : E_OK;
+    return put_sector(v, t.e.lba, s) ? E_IO : E_OK;
 }
 
 int fs_copy(const char *src, const char *dst)
@@ -546,20 +770,23 @@ int fs_copy(const char *src, const char *dst)
     char abs[PATHMAX];
     Ent s;
     Target t;
-    u16 first;
+    u32 first, off = 0;
     int e = fs_abspath(src, abs);
-    if (e || (e = stat_abs(abs, &s)) || (e = target(dst, &t))) return e;
+    if (e || (e = perm_check(abs, false)) || (e = stat_abs(abs, &s)) || (e = target(dst, &t))) return e;
     if (s.attr & A_DIR) return E_ISDIR;
     if (!strcmp(abs, t.abs)) return E_SAME;
     if ((e = writable(&t))) return e;
-    if ((e = chain_alloc((s.size + csize - 1) / csize, &first))) return e;
-    u16 from = s.clus;
-    for (u16 c = first; valid(c); c = fat[c], from = fat[from])
-        if (!valid(from) || disk_read(clus_lba(from), spc, cbuf) || disk_write(clus_lba(c), spc, cbuf)) {
-            chain_free(first);
-            fat_flush();
+    Vol *v = t.v;
+    if ((e = chain_alloc(v, s.size / v->csize + (s.size % v->csize != 0), &first))) return e;
+    for (u32 c = first; valid(v, c); c = fat_get(v, c), off += v->csize) {
+        int n = fs_read(&s, off, xbuf, v->csize);
+        if (n > 0 && (u32)n < v->csize) memset(xbuf + n, 0, v->csize - n);
+        if (n <= 0 || vwrite(v, clus_lba(v, c), v->spc, xbuf)) {
+            chain_free(v, first);
+            fat_flush(v);
             return E_IO;
         }
+    }
     return commit(&t, first, s.size, &s);
 }
 
@@ -570,20 +797,20 @@ int fs_delete(const char *path)
     if (e) return e;
     if (!t.exist) return E_NOTFOUND;
     if ((e = writable(&t))) return e;
-    if ((e = dir_remove(t.parent, t.e.lba, t.e.off))) return e;
-    chain_free(t.e.clus);
-    return fat_flush();
+    if ((e = dir_remove(t.vol, t.parent, t.e.lba, t.e.off))) return e;
+    chain_free(t.v, t.e.clus);
+    return fat_flush(t.v);
 }
 
 int fs_mkdir(const char *path)
 {
     Target t;
-    u16 c;
+    u32 c;
     int e = target(path, &t);
     if (e) return e == E_ISDIR ? E_EXISTS : e;
     if (t.exist) return E_EXISTS;
-    if ((e = chain_alloc(1, &c))) return e;
-    memset(cbuf, 0, csize);
+    if ((e = chain_alloc(t.v, 1, &c))) return e;
+    memset(cbuf, 0, t.v->csize);
     for (int i = 0; i < 2; i++) {                   /* "." a ".." */
         u8 *r = cbuf + i * 32;
         memset(r, ' ', 11);
@@ -591,14 +818,14 @@ int fs_mkdir(const char *path)
         if (i) r[1] = '.';
         r[11] = A_DIR;
         stamp(r);
-        wr16(r + 26, i ? t.parent : c);
+        put_clus(r, i ? t.parent : c);
     }
     u8 raw[32];
     memcpy(raw, cbuf, 32);
     memcpy(raw, t.raw, 11);
-    e = disk_write(clus_lba(c), spc, cbuf) ? E_IO : fat_flush();
-    if (!e) e = dir_add(t.parent, raw);
-    if (e) { chain_free(c); fat_flush(); }
+    e = vwrite(t.v, clus_lba(t.v, c), t.v->spc, cbuf) ? E_IO : fat_flush(t.v);
+    if (!e) e = dir_add(t.vol, t.parent, raw);
+    if (e) { chain_free(t.v, c); fat_flush(t.v); }
     return e;
 }
 
@@ -613,11 +840,11 @@ int fs_rmdir(const char *path)
     if (path_inside(t.abs, fs_cwd)) return E_INUSE;
     Dir d;
     Ent x;
-    dir_open(&d, t.e.clus);
+    dir_open(&d, t.vol, t.e.clus);
     while (fs_next(&d, &x)) if (!is_dots(&x)) return E_NOTEMPTY;
-    if ((e = dir_remove(t.parent, t.e.lba, t.e.off))) return e;
-    chain_free(t.e.clus);
-    return fat_flush();
+    if ((e = dir_remove(t.vol, t.parent, t.e.lba, t.e.off))) return e;
+    chain_free(t.v, t.e.clus);
+    return fat_flush(t.v);
 }
 
 static int deltree_abs(const char *abs)
@@ -646,9 +873,11 @@ int fs_deltree(const char *path)
     int e = fs_abspath(path, abs);
     if (e || (e = stat_abs(abs, &s))) return e;
     if (!(s.attr & A_DIR)) return fs_delete(abs);
-    if (path_inside(abs, fs_cwd)) return E_INUSE;
+    if (fs_is_root(abs) || path_inside(abs, fs_cwd)) return E_INUSE;
     return deltree_abs(abs);
 }
+
+static int copytree_abs(const char *src, const char *dst);
 
 int fs_rename(const char *src, const char *dst)
 {
@@ -663,16 +892,21 @@ int fs_rename(const char *src, const char *dst)
     bool dir = s.e.attr & A_DIR;
     if (dir && path_inside(s.abs, t.abs)) return E_INSIDE;
     if (dir && path_inside(s.abs, fs_cwd)) return E_INUSE;
-    if (disk_read(s.e.lba, 1, sec)) return E_IO;
+    if (dir && (e = perm_tree(s.abs))) return e;
+    if (s.vol != t.vol) {                           /* na jiny disk: zkopirovat a smazat */
+        if ((e = dir ? copytree_abs(s.abs, t.abs) : fs_copy(s.abs, t.abs))) return e;
+        return dir ? deltree_abs(s.abs) : fs_delete(s.abs);
+    }
+    if (vread(s.v, s.e.lba, 1, sec)) return E_IO;
     memcpy(raw, sec + s.e.off, 32);
     memcpy(raw, t.raw, 11);
     raw[12] = 0;
-    if ((e = dir_add(t.parent, raw))) return e;
-    if ((e = dir_remove(s.parent, s.e.lba, s.e.off))) return e;
+    if ((e = dir_add(t.vol, t.parent, raw))) return e;
+    if ((e = dir_remove(s.vol, s.parent, s.e.lba, s.e.off))) return e;
     if (dir && s.parent != t.parent) {              /* opravit ".." */
-        if (disk_read(clus_lba(s.e.clus), 1, sec)) return E_IO;
-        wr16(sec + 32 + 26, t.parent);
-        if (put_sector(clus_lba(s.e.clus), sec)) return E_IO;
+        if (vread(s.v, clus_lba(s.v, s.e.clus), 1, sec)) return E_IO;
+        put_clus(sec + 32, t.parent);
+        if (put_sector(s.v, clus_lba(s.v, s.e.clus), sec)) return E_IO;
     }
     return E_OK;
 }
@@ -713,9 +947,9 @@ int fs_setattr(const char *path, u8 set, u8 clr)
     int e = target(path, &t);
     if (e) return e;
     if (!t.exist) return E_NOTFOUND;
-    if (disk_read(t.e.lba, 1, s)) return E_IO;
+    if (vread(t.v, t.e.lba, 1, s)) return E_IO;
     s[t.e.off + 11] = (s[t.e.off + 11] | set) & ~clr;
-    return put_sector(t.e.lba, s) ? E_IO : E_OK;
+    return put_sector(t.v, t.e.lba, s) ? E_IO : E_OK;
 }
 
 /* ---- vypisy ---- */
@@ -766,4 +1000,20 @@ int fs_list(const char *dir, const char *pat, Ent *out, int max)
         out[i] = e;
     }
     return n;
+}
+
+/* ---- jednotky ---- */
+int fs_chdrive(char letter)                         /* kazda jednotka si pamatuje svuj adresar */
+{
+    static char last[MAXVOL][PATHMAX];
+    char to[PATHMAX];
+    Ent e;
+    int i = toup(letter) - 'C', now = vol_of(fs_cwd, NULL);
+    if (!vol_ok(i)) return E_NODRIVE;
+    strlcpy(last[now], fs_cwd, PATHMAX);
+    if (last[i][0]) strlcpy(to, last[i], PATHMAX); else snprintf(to, sizeof to, i ? "\\%c:" : "\\", 'C' + i);
+    int r = fs_stat(to, &e);
+    if (r || !(e.attr & A_DIR)) { snprintf(to, sizeof to, i ? "\\%c:" : "\\", 'C' + i); r = fs_stat(to, &e); }
+    if (!r) strlcpy(fs_cwd, to, sizeof fs_cwd);
+    return r;
 }
